@@ -1,0 +1,108 @@
+export function initSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      full_name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      pending_email TEXT,
+      password_hash TEXT,
+      password_strength_score INTEGER NOT NULL DEFAULT 0,
+      password_updated_at TEXT,
+      avatar_type TEXT NOT NULL DEFAULT 'monogram',
+      avatar_value TEXT NOT NULL DEFAULT 'violet',
+      account_status TEXT NOT NULL DEFAULT 'active',
+      email_verified INTEGER NOT NULL DEFAULT 0,
+      two_factor_enabled INTEGER NOT NULL DEFAULT 0,
+      two_factor_secret TEXT,
+      two_factor_backup_codes TEXT,
+      oauth_provider TEXT,
+      oauth_subject TEXT,
+      notify_new_login INTEGER NOT NULL DEFAULT 1,
+      notify_password_change INTEGER NOT NULL DEFAULT 1,
+      notify_email_change INTEGER NOT NULL DEFAULT 1,
+      default_remember_me INTEGER NOT NULL DEFAULT 0,
+      reduced_motion INTEGER NOT NULL DEFAULT 0,
+      failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
+      last_login_at TEXT,
+      last_login_ip TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oauth ON users(oauth_provider, oauth_subject)
+      WHERE oauth_provider IS NOT NULL AND oauth_subject IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      remember_me INTEGER NOT NULL DEFAULT 0,
+      ip_address TEXT NOT NULL DEFAULT 'unknown',
+      user_agent TEXT NOT NULL DEFAULT 'Unknown Browser',
+      device_label TEXT NOT NULL DEFAULT 'Unknown Device',
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_active_at TEXT NOT NULL,
+      revoked_at TEXT,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id);
+    CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash);
+
+    CREATE TABLE IF NOT EXISTS email_verification_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      target_email TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_email_verify_hash ON email_verification_tokens(token_hash);
+
+    CREATE TABLE IF NOT EXISTS two_factor_challenges (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      remember_me INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'success',
+      ip_address TEXT NOT NULL DEFAULT 'unknown',
+      user_agent TEXT NOT NULL DEFAULT 'Unknown',
+      metadata_json TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_activity_user_created ON activity_logs(user_id, created_at DESC);
+  `);
+}

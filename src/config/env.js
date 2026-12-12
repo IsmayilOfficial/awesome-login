@@ -1,0 +1,66 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const runtimeFallbackSessionSecret = crypto.randomBytes(32).toString('hex');
+const runtimeFallbackCsrfSecret = crypto.randomBytes(32).toString('hex');
+
+export function loadConfig() {
+  const port = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const isProd = nodeEnv === 'production';
+
+  const appUrl = (process.env.APP_URL || `http://localhost:${port}`).replace(/\/+$/, '');
+  const dbPath = process.env.SQLITE_DB_PATH
+    ? path.resolve(process.env.SQLITE_DB_PATH)
+    : path.resolve(process.cwd(), 'data', 'nexus_auth.db');
+
+  const bcryptRoundsRaw = Number.parseInt(process.env.BCRYPT_ROUNDS || '12', 10);
+  const bcryptRounds = Number.isFinite(bcryptRoundsRaw) && bcryptRoundsRaw >= 8 && bcryptRoundsRaw <= 14
+    ? bcryptRoundsRaw
+    : 12;
+
+  return {
+    port,
+    nodeEnv,
+    isProd,
+    appUrl,
+    dbPath,
+    bcryptRounds,
+    sessionSecret: process.env.SESSION_SECRET || runtimeFallbackSessionSecret,
+    csrfSecret: process.env.CSRF_SECRET || runtimeFallbackCsrfSecret,
+    sessionCookieName: 'nexus_session',
+    csrfCookieName: 'nexus_csrf',
+    sessionTtlMs: 24 * 60 * 60 * 1000, // 24 hours
+    rememberMeTtlMs: 30 * 24 * 60 * 60 * 1000, // 30 days
+    resetTokenTtlMs: 15 * 60 * 1000, // 15 minutes
+    emailVerifyTokenTtlMs: 24 * 60 * 60 * 1000, // 24 hours
+    smtp: {
+      host: process.env.SMTP_HOST || '',
+      port: Number.parseInt(process.env.SMTP_PORT || '587', 10) || 587,
+      secure: process.env.SMTP_SECURE === 'true',
+      user: process.env.SMTP_USER || '',
+      pass: process.env.SMTP_PASS || '',
+      from: process.env.SMTP_FROM || 'NEXUS AUTH <no-reply@nexus-auth.local>',
+      isConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+    },
+    oauth: {
+      google: {
+        clientId: process.env.GOOGLE_CLIENT_ID || '',
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+        callbackUrl: process.env.GOOGLE_CALLBACK_URL || `${appUrl}/api/auth/oauth/google/callback`,
+        isConfigured: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+      },
+      github: {
+        clientId: process.env.GITHUB_CLIENT_ID || '',
+        clientSecret: process.env.GITHUB_CLIENT_SECRET || '',
+        callbackUrl: process.env.GITHUB_CALLBACK_URL || `${appUrl}/api/auth/oauth/github/callback`,
+        isConfigured: Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
+      },
+    },
+  };
+}
+
+export const config = loadConfig();

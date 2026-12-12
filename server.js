@@ -1,23 +1,8 @@
-import express from 'express';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { createApp } from './src/app.js';
+import { config } from './src/config/env.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const app = createApp();
 
-const app = express();
-const PORT = 3000;
-
-app.use(express.static(__dirname));
-
-app.post('/index.html', (_req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
-});
-
-app.use((_req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
-});
-
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running at http://0.0.0.0:${PORT}`);
+app.listen(config.port, '0.0.0.0', () => {
+  console.log(`NEXUS AUTH running at http://0.0.0.0:${config.port}`);
 });
