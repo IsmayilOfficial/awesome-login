@@ -218,16 +218,20 @@ test('full NEXUS AUTH lifecycle, security rules, 2FA, sessions, and resets', asy
     const secondMeAfterRevoke = await secondClient.request('GET', '/api/auth/me');
     assert.equal(secondMeAfterRevoke.status, 401);
 
-    // 13. TOTP 2FA setup, enable, login challenge, and disable
+    // 13. TOTP 2FA setup (with server-side QR code), enable, backup count, login challenge, and disable
     const setup2fa = await client.request('POST', '/api/user/2fa/setup');
     assert.equal(setup2fa.status, 200);
     assert.ok(setup2fa.data.secret);
+    assert.match(setup2fa.data.qrCodeDataUrl, /^data:image\/png;base64,/);
 
     const validTotp = generateTotpCode(setup2fa.data.secret);
     const enable2fa = await client.request('POST', '/api/user/2fa/enable', { code: validTotp });
     assert.equal(enable2fa.status, 200);
     assert.equal(enable2fa.data.user.twoFactorEnabled, true);
     assert.equal(enable2fa.data.backupCodes.length, 8);
+
+    const overviewWith2fa = await client.request('GET', '/api/user/overview');
+    assert.equal(overviewWith2fa.data.stats.backupCodesRemaining, 8);
 
     const client3 = new CookieClient(baseUrl);
     await client3.fetchCsrf();
@@ -245,6 +249,23 @@ test('full NEXUS AUTH lifecycle, security rules, 2FA, sessions, and resets', asy
     });
     assert.equal(verify2fa.status, 200);
     assert.equal(verify2fa.data.user.email, 'ada@nexus.dev');
+
+    // Consume one backup code and verify remaining count drops to 7
+    const client4 = new CookieClient(baseUrl);
+    await client4.fetchCsrf();
+    const challengeBackup = await client4.request('POST', '/api/auth/login', {
+      email: 'ada@nexus.dev',
+      password: validPassword,
+    });
+    const backupLogin = await client4.request('POST', '/api/auth/2fa/verify', {
+      challengeToken: challengeBackup.data.challengeToken,
+      code: enable2fa.data.backupCodes[0],
+    });
+    assert.equal(backupLogin.status, 200);
+    assert.equal(backupLogin.data.usedBackupCode, true);
+
+    const overviewAfterBackup = await client.request('GET', '/api/user/overview');
+    assert.equal(overviewAfterBackup.data.stats.backupCodesRemaining, 7);
 
     const disable2fa = await client.request('POST', '/api/user/2fa/disable', {
       currentPassword: validPassword,
@@ -323,6 +344,78 @@ test('full NEXUS AUTH lifecycle, security rules, 2FA, sessions, and resets', asy
       password: nextPassword,
     });
     assert.equal(relogin.status, 200);
+
+    // 17. Activity log search and CSV export (including formula neutralization)
+    db.prepare(
+      `INSERT INTO activity_logs (id, user_id, event_type, category, description, status, ip_address, user_agent, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      generateId(),
+      userRow.id,
+      'custom.audit_test',
+      'security',
+      '=HYPERLINK("http://evil.test","bad")',
+      'info',
+      '198.51.100.7',
+      'TestAgent',
+      new Date().toISOString()
+    );
+
+    const searchRes = await client.request('GET', '/api/user/activity?category=security&search=198.51.100.7');
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.data.activity.length, 1);
+    assert.equal(searchRes.data.total, 1);
+
+    const wildcardRes = await client.request('GET', '/api/user/activity?search=%25%25%25');
+    assert.equal(wildcardRes.status, 200);
+    assert.equal(wildcardRes.data.activity.length, 0);
+
+    const csvRawRes = await fetch(`${baseUrl}/api/user/activity/export?category=security&search=198.51.100.7`, {
+      headers: { Cookie: client.cookieHeader() },
+    });
+    assert.equal(csvRawRes.status, 200);
+    assert.match(csvRawRes.headers.get('content-type') || '', /text\/csv/);
+    assert.match(csvRawRes.headers.get('content-disposition') || '', /nexus-auth-activity\.csv/);
+    const csvText = await csvRawRes.text();
+    assert.ok(csvText.includes('"\'=HYPERLINK'));
+
+    // 18. Account data export (JSON) excludes password hashes and secrets
+    const exportRes = await client.request('GET', '/api/user/export');
+    assert.equal(exportRes.status, 200);
+    assert.match(exportRes.headers.get('content-disposition') || '', /nexus-auth-account-data\.json/);
+    assert.equal(exportRes.data.account.email, 'ada@nexus.dev');
+    assert.equal(exportRes.data.account.password_hash, undefined);
+    assert.equal(exportRes.data.account.passwordHash, undefined);
+    assert.equal(exportRes.data.account.two_factor_secret, undefined);
+    assert.equal(exportRes.data.account.twoFactorSecret, undefined);
+    assert.ok(Array.isArray(exportRes.data.sessions));
+    assert.ok(Array.isArray(exportRes.data.activityLogs));
+
+    // 19. Verified account deletion rejects wrong email/password, then cascades removal
+    const badDelEmail = await client.request('DELETE', '/api/user/account', {
+      confirmEmail: 'wrong@nexus.dev',
+      currentPassword: nextPassword,
+    });
+    assert.equal(badDelEmail.status, 400);
+
+    const badDelPw = await client.request('DELETE', '/api/user/account', {
+      confirmEmail: 'ada@nexus.dev',
+      currentPassword: 'WrongPassword1!',
+    });
+    assert.equal(badDelPw.status, 401);
+
+    const delOk = await client.request('DELETE', '/api/user/account', {
+      confirmEmail: 'ada@nexus.dev',
+      currentPassword: nextPassword,
+    });
+    assert.equal(delOk.status, 200);
+    assert.equal(delOk.data.deleted, true);
+
+    const postDelMe = await client.request('GET', '/api/auth/me');
+    assert.equal(postDelMe.status, 401);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE id = ?').get(userRow.id).cnt, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE user_id = ?').get(userRow.id).cnt, 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS cnt FROM activity_logs WHERE user_id = ?').get(userRow.id).cnt, 0);
   } finally {
     server.close();
     closeDatabase();

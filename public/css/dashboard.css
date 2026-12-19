@@ -617,3 +617,215 @@
 .close-sidebar-btn {
   display: none;
 }
+
+/* Inline Copy Controls */
+.kv-val-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.copy-icon-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: rgba(16, 22, 37, 0.72);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 150ms var(--ease-settle), border-color 150ms var(--ease-settle), background-color 150ms var(--ease-settle);
+}
+
+.copy-icon-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+  background: var(--surface-hover);
+}
+
+.copy-icon-btn.copied,
+.copy-text-btn.copied {
+  color: #34D399;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+/* QR Code & Manual Secret Setup */
+.totp-qr-layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.totp-qr-frame {
+  width: 176px;
+  height: 176px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: #F8FAFC;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.totp-qr-frame img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 6px;
+}
+
+.totp-secret-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.secret-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.secret-key-row .secret-key-box {
+  flex: 1;
+  min-width: 0;
+}
+
+.backup-code-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(16, 22, 37, 0.6);
+  border: 1px solid var(--border-hairline);
+}
+
+.backup-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Activity Toolbar */
+.activity-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.search-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+  max-width: 380px;
+}
+
+.search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 36px 7px 36px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: rgba(8, 11, 20, 0.65);
+  color: var(--text-primary);
+  font-size: 13px;
+  transition: border-color 160ms var(--ease-settle), box-shadow 160ms var(--ease-settle);
+}
+
+.search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-focus);
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.search-clear-btn:hover {
+  color: var(--text-primary);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.activity-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.result-count {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Data Export & Danger Zone */
+.danger-surface {
+  border-color: rgba(244, 63, 94, 0.32);
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.05) 0%, var(--surface-glass) 48%);
+}
+
+.danger-title {
+  color: #FDA4AF;
+}
+
+.danger-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(244, 63, 94, 0.2);
+}
+
+.action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+

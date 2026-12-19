@@ -109,4 +109,26 @@
     flex-direction: column;
     align-items: flex-start;
   }
+
+  .totp-qr-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .backup-codes-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .search-input-wrap {
+    max-width: none;
+    width: 100%;
+  }
+
+  .activity-toolbar {
+    align-items: stretch;
+  }
+
+  .filter-tabs {
+    width: 100%;
+    overflow-x: auto;
+  }
 }

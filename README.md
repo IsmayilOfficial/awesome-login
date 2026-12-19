@@ -56,12 +56,12 @@ It pairs a dark glassmorphic interface with server-side session isolation, adapt
 | Module | Routes / Views | Capabilities |
 |---|---|---|
 | **Authentication** | `/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email` | Sign in, sign up, password recovery (non-enumerating), single-use 15m password reset tokens, email verification, optional Google & GitHub OAuth 2.0 |
-| **Dashboard Overview** | `/dashboard` | Welcome summary, 4 security/account metric cards, identity metadata, active session preview, recent activity preview |
+| **Dashboard Overview** | `/dashboard` | Welcome summary, 4 security/account metric cards, identity metadata with one-click Account ID copy, active session preview, recent activity preview |
 | **Profile Management** | `/profile` | Edit display name, initiate email change with pending-verification lock until verified, resend verification link, select geometric monogram presets or upload & resize custom image avatars |
-| **Security Center** | `/security` | Password rotation, password strength tracking, real RFC 6238 TOTP 2FA enrollment/disabling with backup codes, session revocation, login history |
+| **Security Center** | `/security` | Password rotation, password strength tracking, real RFC 6238 TOTP 2FA with server-generated scannable QR code, copyable secret/URI, 8 backup codes with copy/download actions & remaining count, session revocation, login history |
 | **Session Control** | `/dashboard/sessions` | Inspect parsed device/OS, IP address, sign-in time, and expiry; revoke individual sessions or sign out all other sessions |
-| **Activity Audit Log** | `/dashboard/activity` | Filterable audit log (`All events`, `Sign-ins`, `Security`, `Account`) with IP addresses, timestamps, and outcomes |
-| **Account Settings** | `/dashboard/settings` | Persisted notification preferences (new sign-ins, password changes, email changes), default extended session preference, and reduced-motion toggle |
+| **Activity Audit Log** | `/dashboard/activity` | Live search + category filter (`All events`, `Sign-ins`, `Security`, `Account`) with match counter and formula-safe CSV export |
+| **Account Settings** | `/dashboard/settings` | Persisted notification preferences, reduced-motion toggle, portable JSON account data export, and verified permanent account deletion |
 
 ---
 
@@ -81,6 +81,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 - **Runtime & Framework**: Node.js 22 + Express 5 (`src/app.js`, `server.js`)
 - **Database**: SQLite via Node's built-in `node:sqlite` (`DatabaseSync`) configured with `WAL` journal mode, `foreign_keys = ON`, and `busy_timeout = 5000`
 - **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `dashboard.js`, `api.js`, `ui.js`, `validation.js`)
+- **QR Code Generation**: Server-side `qrcode` PNG data URL rendering so TOTP secrets never leave the server to third-party services
 - **Email Delivery**: `nodemailer` SMTP transport with a safe development console fallback when SMTP variables are unset
 
 ### Project Structure
@@ -131,6 +132,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │   │   └── userService.js
 │   └── utils/
 │       ├── crypto.js
+│       ├── export.js
 │       ├── totp.js
 │       ├── userAgent.js
 │       └── validation.js
@@ -203,8 +205,11 @@ Initialized automatically in `src/database/schema.js`:
 | `GET` | `/api/user/sessions` | Yes | No | Lists all active non-expired sessions for the user |
 | `DELETE` | `/api/user/sessions/:id` | Yes | Yes | Revokes a specific session belonging to the authenticated user |
 | `DELETE` | `/api/user/sessions` | Yes | Yes | Signs out all other active sessions except the current one |
-| `GET` | `/api/user/activity` | Yes | No | Lists audit activity filtered by `category` (`all`, `auth`, `security`, `account`) |
-| `POST` | `/api/user/2fa/setup` | Yes | Yes | Generates TOTP base32 secret and `otpauth://` URI |
+| `GET` | `/api/user/activity` | Yes | No | Lists audit activity filtered by `category` and optional `search` query |
+| `GET` | `/api/user/activity/export` | Yes | No | Downloads filtered activity audit log as a formula-safe CSV file |
+| `GET` | `/api/user/export` | Yes | No | Downloads portable JSON account archive (excluding password hashes & secrets) |
+| `DELETE` | `/api/user/account` | Yes | Yes | Permanently deletes account after email + password verification |
+| `POST` | `/api/user/2fa/setup` | Yes | Yes | Generates TOTP base32 secret, `otpauth://` URI, and server-side QR data URL |
 | `POST` | `/api/user/2fa/enable` | Yes | Yes | Verifies 6-digit TOTP code, enables 2FA, returns 8 backup codes |
 | `POST` | `/api/user/2fa/disable` | Yes | Yes | Verifies current password + TOTP code and disables 2FA |
 

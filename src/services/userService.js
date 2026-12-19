@@ -1,8 +1,10 @@
 import bcrypt from 'bcryptjs';
+import QRCode from 'qrcode';
 import { config } from '../config/env.js';
 import { getDatabase } from '../database/db.js';
 import { AppError } from '../middleware/errorMiddleware.js';
 import { generateId, generateOpaqueToken, hashToken } from '../utils/crypto.js';
+import { buildCsvDocument } from '../utils/export.js';
 import {
   buildOtpAuthUri,
   generateBackupCodes,
@@ -72,6 +74,15 @@ export function getUserOverview(userId, currentSessionId) {
       activeSessionsCount: sessionRows.length,
       recentEventsCount: activityRows.length,
       hasPassword: Boolean(userRow.password_hash),
+      backupCodesRemaining: (() => {
+        if (!userRow.two_factor_enabled || !userRow.two_factor_backup_codes) return 0;
+        try {
+          const parsed = JSON.parse(userRow.two_factor_backup_codes);
+          return Array.isArray(parsed) ? parsed.length : 0;
+        } catch {
+          return 0;
+        }
+      })(),
     },
   };
 }
@@ -426,32 +437,43 @@ export function revokeAllOtherSessions(userId, currentSessionId, { ipAddress, us
   return { revokedCount: Number(result.changes || 0) };
 }
 
-export function listUserActivity(userId, { category = 'all', limit = 50 } = {}) {
-  const db = getDatabase(config.dbPath);
-  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 50));
+function escapeLikePattern(value) {
+  return String(value).replace(/[\\%_]/g, '\\$&');
+}
 
-  let rows;
-  if (category && category !== 'all') {
-    rows = db
-      .prepare(
-        `SELECT id, event_type, category, description, status, ip_address, user_agent, created_at
-         FROM activity_logs
-         WHERE user_id = ? AND category = ?
-         ORDER BY created_at DESC
-         LIMIT ?`
-      )
-      .all(userId, category, safeLimit);
-  } else {
-    rows = db
-      .prepare(
-        `SELECT id, event_type, category, description, status, ip_address, user_agent, created_at
-         FROM activity_logs
-         WHERE user_id = ?
-         ORDER BY created_at DESC
-         LIMIT ?`
-      )
-      .all(userId, safeLimit);
+const VALID_ACTIVITY_CATEGORIES = new Set(['auth', 'security', 'account']);
+
+export function listUserActivity(userId, { category = 'all', search = '', limit = 50 } = {}) {
+  const db = getDatabase(config.dbPath);
+  const safeLimit = Math.min(500, Math.max(1, Number.parseInt(limit, 10) || 50));
+
+  const conditions = ['user_id = ?'];
+  const params = [userId];
+
+  if (category && category !== 'all' && VALID_ACTIVITY_CATEGORIES.has(category)) {
+    conditions.push('category = ?');
+    params.push(category);
   }
+
+  const trimmedSearch = typeof search === 'string' ? search.trim().slice(0, 120) : '';
+  if (trimmedSearch) {
+    const likeTerm = `%${escapeLikePattern(trimmedSearch)}%`;
+    conditions.push(
+      `(description LIKE ? ESCAPE '\\' OR event_type LIKE ? ESCAPE '\\' OR ip_address LIKE ? ESCAPE '\\' OR user_agent LIKE ? ESCAPE '\\')`
+    );
+    params.push(likeTerm, likeTerm, likeTerm, likeTerm);
+  }
+
+  params.push(safeLimit);
+  const rows = db
+    .prepare(
+      `SELECT id, event_type, category, description, status, ip_address, user_agent, created_at
+       FROM activity_logs
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(...params);
 
   return rows.map((row) => ({
     id: row.id,
@@ -465,7 +487,89 @@ export function listUserActivity(userId, { category = 'all', limit = 50 } = {}) 
   }));
 }
 
-export function beginTwoFactorSetup(userId) {
+export function exportActivityCsv(userId, { category = 'all', search = '' } = {}) {
+  const rows = listUserActivity(userId, { category, search, limit: 500 });
+  const headers = ['Timestamp', 'Category', 'Event Type', 'Status', 'Description', 'IP Address', 'User Agent'];
+  const data = rows.map((r) => [
+    r.createdAt,
+    r.category,
+    r.eventType,
+    r.status,
+    r.description,
+    r.ipAddress,
+    r.userAgent,
+  ]);
+  return buildCsvDocument(headers, data);
+}
+
+export function exportUserAccountData(userId, currentSessionId) {
+  const db = getDatabase(config.dbPath);
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId);
+  if (!userRow) {
+    throw new AppError('User account not found.', 404);
+  }
+
+  const sessions = db
+    .prepare(
+      `SELECT id, device_label, ip_address, user_agent, remember_me, created_at, last_active_at, expires_at, revoked_at
+       FROM sessions
+       WHERE user_id = ?
+       ORDER BY created_at DESC`
+    )
+    .all(userId)
+    .map((s) => ({
+      id: s.id,
+      deviceLabel: s.device_label,
+      ipAddress: s.ip_address,
+      userAgent: s.user_agent,
+      rememberMe: Boolean(s.remember_me),
+      isCurrent: s.id === currentSessionId,
+      createdAt: s.created_at,
+      lastActiveAt: s.last_active_at,
+      expiresAt: s.expires_at,
+      revokedAt: s.revoked_at || null,
+    }));
+
+  const activityLogs = listUserActivity(userId, { limit: 500 });
+
+  return {
+    exportedAt: new Date().toISOString(),
+    platform: 'NEXUS AUTH',
+    account: formatPublicUser(userRow),
+    sessions,
+    activityLogs,
+  };
+}
+
+export async function deleteUserAccount(userId, { currentPassword, confirmEmail }) {
+  const db = getDatabase(config.dbPath);
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId);
+  if (!userRow) {
+    throw new AppError('User account not found.', 404);
+  }
+
+  const normalizedConfirm = normalizeEmail(confirmEmail || '');
+  if (!normalizedConfirm || normalizedConfirm !== userRow.email) {
+    throw new AppError('Please type your exact primary email address to confirm account deletion.', 400);
+  }
+
+  if (userRow.password_hash) {
+    if (typeof currentPassword !== 'string' || !currentPassword) {
+      throw new AppError('Current password is required to delete your account.', 400);
+    }
+    const matches = await bcrypt.compare(currentPassword, userRow.password_hash);
+    if (!matches) {
+      throw new AppError('Current password is incorrect.', 401);
+    }
+  }
+
+  // Foreign keys with ON DELETE CASCADE remove sessions, tokens, challenges, and activity logs.
+  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+
+  return { deleted: true };
+}
+
+export async function beginTwoFactorSetup(userId) {
   const db = getDatabase(config.dbPath);
   const userRow = db.prepare('SELECT id, email, two_factor_enabled FROM users WHERE id = ? LIMIT 1').get(userId);
   if (!userRow) {
@@ -477,6 +581,15 @@ export function beginTwoFactorSetup(userId) {
 
   const secret = generateTotpSecret(20);
   const otpAuthUri = buildOtpAuthUri({ secret, email: userRow.email, issuer: 'NEXUS AUTH' });
+  const qrCodeDataUrl = await QRCode.toDataURL(otpAuthUri, {
+    width: 220,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: {
+      dark: '#080B14',
+      light: '#F8FAFC',
+    },
+  });
 
   db.prepare('UPDATE users SET two_factor_secret = ?, updated_at = ? WHERE id = ?').run(
     secret,
@@ -487,6 +600,7 @@ export function beginTwoFactorSetup(userId) {
   return {
     secret,
     otpAuthUri,
+    qrCodeDataUrl,
     issuer: 'NEXUS AUTH',
     accountName: userRow.email,
   };

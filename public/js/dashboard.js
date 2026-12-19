@@ -4,6 +4,7 @@ import {
   confirmDialog,
   createAlertBanner,
   createBrandLockup,
+  createCopyButton,
   createPasswordInput,
   createStrengthWidget,
   el,
@@ -11,6 +12,7 @@ import {
   setButtonLoading,
   showToast,
   svgIcon,
+  triggerBlobDownload,
 } from './ui.js';
 import { formatDateOnly, formatDateTime, validateEmail, validateFullName } from './validation.js';
 
@@ -116,7 +118,14 @@ function buildOverviewSection(overview, actions) {
       ]),
       el('div', { className: 'kv-row' }, [
         el('span', { className: 'kv-key', text: 'Account ID' }),
-        el('span', { className: 'kv-val mono', text: user.id.slice(0, 18) + '…' }),
+        el('span', { className: 'kv-val kv-val-inline' }, [
+          el('span', { className: 'mono', title: user.id, text: user.id.slice(0, 18) + '…' }),
+          createCopyButton(user.id, {
+            label: 'Copy account ID',
+            compact: true,
+            successMessage: 'Account ID copied.',
+          }),
+        ]),
       ]),
       el('div', { className: 'kv-row' }, [
         el('span', { className: 'kv-key', text: 'Member since' }),
@@ -695,14 +704,49 @@ function buildSecuritySection(overview, actions) {
           });
           const errSlot = el('div');
 
+          const qrBlock = setup.qrCodeDataUrl
+            ? el('div', { className: 'totp-qr-frame' }, [
+                el('img', {
+                  src: setup.qrCodeDataUrl,
+                  alt: 'Scan this QR code with your authenticator app',
+                  referrerpolicy: 'no-referrer',
+                }),
+              ])
+            : null;
+
           const confirmForm = el('form', { className: 'totp-setup-box' }, [
             errSlot,
             el('p', {
               className: 'section-subtitle',
-              text: 'Add this secret key to Google Authenticator, Authy, or 1Password (Time-based, 30s, SHA-1):',
+              text: 'Scan this QR code with Google Authenticator, Authy, or 1Password, or enter the manual secret key below (30s, SHA-1).',
             }),
-            el('div', { className: 'secret-key-box', text: setup.secret }),
-            el('div', { className: 'field-hint mono', style: 'word-break: break-all;', text: setup.otpAuthUri }),
+            el('div', { className: 'totp-qr-layout' }, [
+              qrBlock,
+              el('div', { className: 'totp-secret-details' }, [
+                el('span', { className: 'form-label', text: 'Manual setup key' }),
+                el('div', { className: 'secret-key-row' }, [
+                  el('div', { className: 'secret-key-box', text: setup.secret }),
+                  createCopyButton(setup.secret, {
+                    label: 'Copy setup secret',
+                    compact: true,
+                    successMessage: '2FA secret key copied.',
+                  }),
+                ]),
+                el('div', { className: 'form-label-row' }, [
+                  el('span', { className: 'field-hint', text: 'Provisioning URI' }),
+                  createCopyButton(setup.otpAuthUri, {
+                    label: 'Copy URI',
+                    compact: true,
+                    successMessage: 'Provisioning URI copied.',
+                  }),
+                ]),
+                el('div', {
+                  className: 'field-hint mono',
+                  style: 'word-break: break-all;',
+                  text: setup.otpAuthUri,
+                }),
+              ]),
+            ]),
             el('div', { className: 'form-field' }, [
               el('label', {
                 className: 'form-label',
@@ -729,23 +773,64 @@ function buildSecuritySection(overview, actions) {
               twoFactorSlot.appendChild(
                 createAlertBanner(
                   'success',
-                  'Two-factor authentication enabled. Save these single-use backup recovery codes in a secure password manager:'
+                  'Two-factor authentication enabled. Save these single-use backup recovery codes in a secure password manager — they are shown only once:'
                 )
               );
               twoFactorSlot.appendChild(
                 el(
                   'div',
                   { className: 'backup-codes-grid', style: 'margin-bottom: 16px;' },
-                  res.backupCodes.map((c) => el('span', { className: 'backup-code', text: c }))
+                  res.backupCodes.map((c) =>
+                    el('div', { className: 'backup-code-item' }, [
+                      el('span', { className: 'backup-code', text: c }),
+                      createCopyButton(c, {
+                        label: `Copy code ${c}`,
+                        compact: true,
+                        successMessage: 'Recovery code copied.',
+                      }),
+                    ])
+                  )
                 )
               );
-              twoFactorSlot.appendChild(
-                el('button', {
+              const downloadCodesBtn = el(
+                'button',
+                {
                   type: 'button',
                   className: 'btn btn-secondary btn-sm',
-                  text: 'Done',
-                  onClick: () => actions.reloadOverview(),
-                })
+                  onClick: () => {
+                    const text = [
+                      'NEXUS AUTH — Two-Factor Recovery Codes',
+                      `Account: ${user.email}`,
+                      `Generated: ${new Date().toISOString()}`,
+                      '',
+                      'Each code can be used only once. Store securely.',
+                      '',
+                      ...res.backupCodes,
+                      '',
+                    ].join('\n');
+                    triggerBlobDownload(
+                      new Blob([text], { type: 'text/plain;charset=utf-8' }),
+                      'nexus-auth-recovery-codes.txt'
+                    );
+                    showToast('Recovery codes downloaded.', 'success');
+                  },
+                },
+                [svgIcon('download'), el('span', { text: 'Download (.txt)' })]
+              );
+              twoFactorSlot.appendChild(
+                el('div', { className: 'backup-actions-row' }, [
+                  createCopyButton(res.backupCodes.join('\n'), {
+                    label: 'Copy all codes',
+                    successMessage: 'All recovery codes copied.',
+                  }),
+                  downloadCodesBtn,
+                  el('button', {
+                    type: 'button',
+                    className: 'btn btn-primary btn-sm',
+                    text: 'Done',
+                    onClick: () => actions.reloadOverview(),
+                  }),
+                ])
               );
             } catch (err) {
               errSlot.appendChild(createAlertBanner('error', err.message));
@@ -843,7 +928,15 @@ function buildSecuritySection(overview, actions) {
       }
     });
 
-    twoFactorSlot.appendChild(buildStatusIndicator(true, 'TOTP 2FA is active', 'Disabled'));
+    twoFactorSlot.appendChild(
+      el('div', { className: 'form-between', style: 'flex-wrap: wrap;' }, [
+        buildStatusIndicator(true, 'TOTP 2FA is active', 'Disabled'),
+        el('span', {
+          className: 'field-hint tabular',
+          text: `${stats.backupCodesRemaining ?? 0} backup code(s) remaining`,
+        }),
+      ])
+    );
     twoFactorSlot.appendChild(form);
   }
 
@@ -940,8 +1033,84 @@ function buildSessionsSection(overview, actions) {
 
 function buildActivitySection() {
   let activeFilter = 'all';
-  const tableContainer = el('div');
+  let searchQuery = '';
+  let searchDebounce = null;
+  let activeRequestId = 0;
 
+  const tableContainer = el('div');
+  const countLabel = el('span', { className: 'result-count', text: '' });
+
+  const searchInput = el('input', {
+    id: 'activity-search-input',
+    type: 'search',
+    className: 'search-input',
+    placeholder: 'Search event, IP address, or client…',
+    'aria-label': 'Search activity log',
+  });
+
+  const clearSearchBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'search-clear-btn',
+      'aria-label': 'Clear search',
+      style: 'display: none;',
+    },
+    [svgIcon('close')]
+  );
+
+  function updateClearVisibility() {
+    clearSearchBtn.style.display = searchInput.value ? 'inline-flex' : 'none';
+  }
+
+  searchInput.addEventListener('input', () => {
+    updateClearVisibility();
+    if (searchDebounce) window.clearTimeout(searchDebounce);
+    searchDebounce = window.setTimeout(() => {
+      searchQuery = searchInput.value.trim();
+      loadRows();
+    }, 220);
+  });
+
+  clearSearchBtn.addEventListener('click', () => {
+    searchInput.value = '';
+    searchQuery = '';
+    updateClearVisibility();
+    loadRows();
+    searchInput.focus();
+  });
+
+  const exportCsvBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      onClick: async () => {
+        exportCsvBtn.disabled = true;
+        try {
+          const qs = new URLSearchParams({ category: activeFilter });
+          if (searchQuery) qs.set('search', searchQuery);
+          const response = await fetch(`/api/user/activity/export?${qs.toString()}`, {
+            credentials: 'same-origin',
+          });
+          if (!response.ok) {
+            throw new Error('Could not export activity log.');
+          }
+          const blob = await response.blob();
+          const dateTag = new Date().toISOString().slice(0, 10);
+          triggerBlobDownload(blob, `nexus-auth-activity-${dateTag}.csv`);
+          showToast('Activity log exported as CSV.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          exportCsvBtn.disabled = false;
+        }
+      },
+    },
+    [svgIcon('download'), el('span', { text: 'Export CSV' })]
+  );
+
+  const filterKeys = ['all', 'auth', 'security', 'account'];
   const filterButtons = [
     { key: 'all', label: 'All events' },
     { key: 'auth', label: 'Sign-ins' },
@@ -954,9 +1123,7 @@ function buildActivitySection() {
       text: tab.label,
       onClick: () => {
         activeFilter = tab.key;
-        filterButtons.forEach((b, idx) =>
-          b.classList.toggle('active', ['all', 'auth', 'security', 'account'][idx] === activeFilter)
-        );
+        filterButtons.forEach((b, idx) => b.classList.toggle('active', filterKeys[idx] === activeFilter));
         loadRows();
       },
     });
@@ -964,14 +1131,42 @@ function buildActivitySection() {
   });
 
   async function loadRows() {
+    const reqId = ++activeRequestId;
     clearEl(tableContainer);
     tableContainer.appendChild(el('div', { className: 'skeleton-line', style: 'width: 65%; margin: 18px 0;' }));
     try {
-      const res = await apiRequest(`/api/user/activity?category=${encodeURIComponent(activeFilter)}&limit=50`);
+      const qs = new URLSearchParams({ category: activeFilter, limit: '100' });
+      if (searchQuery) qs.set('search', searchQuery);
+      const res = await apiRequest(`/api/user/activity?${qs.toString()}`);
+      if (reqId !== activeRequestId) return;
+
       clearEl(tableContainer);
-      if (!res.activity || res.activity.length === 0) {
+      const rows = res.activity || [];
+      countLabel.textContent = `${rows.length} ${rows.length === 1 ? 'event' : 'events'}`;
+
+      if (rows.length === 0) {
         tableContainer.appendChild(
-          el('div', { className: 'empty-state', text: 'No events match this filter yet.' })
+          el('div', { className: 'empty-state' }, [
+            el('p', {
+              text: searchQuery
+                ? `No events matched "${searchQuery}".`
+                : 'No events match this filter yet.',
+              style: 'margin: 0 0 12px 0;',
+            }),
+            searchQuery
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  text: 'Clear search',
+                  onClick: () => {
+                    searchInput.value = '';
+                    searchQuery = '';
+                    updateClearVisibility();
+                    loadRows();
+                  },
+                })
+              : null,
+          ])
         );
         return;
       }
@@ -991,7 +1186,7 @@ function buildActivitySection() {
             el(
               'tbody',
               {},
-              res.activity.map((item) =>
+              rows.map((item) =>
                 el('tr', {}, [
                   el('td', { text: item.description }),
                   el('td', { text: item.category }),
@@ -1010,7 +1205,9 @@ function buildActivitySection() {
         ])
       );
     } catch (err) {
+      if (reqId !== activeRequestId) return;
       clearEl(tableContainer);
+      countLabel.textContent = '';
       tableContainer.appendChild(createAlertBanner('error', err.message));
     }
   }
@@ -1023,14 +1220,22 @@ function buildActivitySection() {
         el('h1', { className: 'page-title', text: 'Activity Log' }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Inspect authentication events, profile updates, and security actions.',
+          text: 'Search authentication events, profile updates, and security actions, or export them to CSV.',
         }),
       ]),
+      exportCsvBtn,
     ]),
     el('section', { className: 'surface-card' }, [
-      el('div', { className: 'section-header' }, [
-        el('h2', { className: 'section-title', text: 'Event history' }),
-        el('div', { className: 'filter-tabs' }, filterButtons),
+      el('div', { className: 'activity-toolbar' }, [
+        el('div', { className: 'search-input-wrap' }, [
+          svgIcon('search', 'search-icon'),
+          searchInput,
+          clearSearchBtn,
+        ]),
+        el('div', { className: 'activity-toolbar-right' }, [
+          countLabel,
+          el('div', { className: 'filter-tabs' }, filterButtons),
+        ]),
       ]),
       tableContainer,
     ]),
@@ -1114,13 +1319,163 @@ function buildSettingsSection(overview, actions) {
     }
   });
 
+  const user = overview.user;
+  const hasPassword = Boolean(overview.stats?.hasPassword);
+
+  const exportDataBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      onClick: async () => {
+        exportDataBtn.disabled = true;
+        try {
+          const response = await fetch('/api/user/export', { credentials: 'same-origin' });
+          if (!response.ok) {
+            throw new Error('Could not export account data.');
+          }
+          const blob = await response.blob();
+          const dateTag = new Date().toISOString().slice(0, 10);
+          triggerBlobDownload(blob, `nexus-auth-account-data-${dateTag}.json`);
+          showToast('Account data archive downloaded.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          exportDataBtn.disabled = false;
+        }
+      },
+    },
+    [svgIcon('download'), el('span', { text: 'Export data (JSON)' })]
+  );
+
+  const dataPrivacyCard = el('section', { className: 'surface-card' }, [
+    el('div', { className: 'action-row' }, [
+      el('div', {}, [
+        el('h2', { className: 'section-title', text: 'Data & privacy' }),
+        el('p', {
+          className: 'section-subtitle',
+          text: 'Download a portable JSON archive of your profile, settings, sessions, and activity logs (excludes password hashes and secrets).',
+        }),
+      ]),
+      exportDataBtn,
+    ]),
+  ]);
+
+  const deleteAlertSlot = el('div');
+  const confirmEmailInput = el('input', {
+    id: 'delete-confirm-email',
+    type: 'email',
+    className: 'form-input',
+    placeholder: user.email,
+    autocomplete: 'off',
+    required: true,
+  });
+
+  const deletePwPair = hasPassword
+    ? createPasswordInput({
+        id: 'delete-current-pw',
+        name: 'currentPassword',
+        placeholder: 'Enter current password to confirm',
+        autocomplete: 'current-password',
+      })
+    : null;
+
+  const deleteAccountBtn = el(
+    'button',
+    {
+      type: 'submit',
+      className: 'btn btn-danger btn-sm',
+    },
+    [svgIcon('trash'), el('span', { text: 'Delete account permanently' })]
+  );
+
+  const deleteForm = el('form', { className: 'danger-form', novalidate: true }, [
+    deleteAlertSlot,
+    el('div', { className: 'form-field' }, [
+      el('label', {
+        className: 'form-label',
+        for: 'delete-confirm-email',
+        text: `Type "${user.email}" to confirm`,
+      }),
+      confirmEmailInput,
+    ]),
+    deletePwPair
+      ? el('div', { className: 'form-field' }, [
+          el('label', {
+            className: 'form-label',
+            for: 'delete-current-pw',
+            text: 'Current password',
+          }),
+          deletePwPair.wrap,
+        ])
+      : null,
+    el('div', {}, [deleteAccountBtn]),
+  ]);
+
+  deleteForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearEl(deleteAlertSlot);
+
+    const typedEmail = confirmEmailInput.value.trim().toLowerCase();
+    if (typedEmail !== user.email.toLowerCase()) {
+      deleteAlertSlot.appendChild(
+        createAlertBanner('error', `Please enter your exact email address (${user.email}) to proceed.`)
+      );
+      confirmEmailInput.focus();
+      return;
+    }
+    if (deletePwPair && !deletePwPair.input.value) {
+      deleteAlertSlot.appendChild(
+        createAlertBanner('error', 'Enter your current password to verify account deletion.')
+      );
+      deletePwPair.input.focus();
+      return;
+    }
+
+    const confirmed = await confirmDialog({
+      title: 'Permanently delete your account?',
+      message:
+        'This action cannot be undone. Your profile, active sessions, recovery tokens, and activity history will be erased immediately.',
+      confirmLabel: 'Delete forever',
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    setButtonLoading(deleteAccountBtn, true, 'Deleting account...', 'Delete account permanently');
+    try {
+      await apiRequest('/api/user/account', {
+        method: 'DELETE',
+        body: {
+          confirmEmail: typedEmail,
+          currentPassword: deletePwPair ? deletePwPair.input.value : undefined,
+        },
+      });
+      showToast('Your account has been permanently deleted.', 'info');
+      actions.onLoggedOut();
+    } catch (err) {
+      deleteAlertSlot.appendChild(createAlertBanner('error', err.message));
+      setButtonLoading(deleteAccountBtn, false, 'Deleting account...', 'Delete account permanently');
+    }
+  });
+
+  const dangerCard = el('section', { className: 'surface-card danger-surface' }, [
+    el('div', {}, [
+      el('h2', { className: 'section-title danger-title', text: 'Danger zone' }),
+      el('p', {
+        className: 'section-subtitle',
+        text: 'Permanently delete your NEXUS AUTH account and all associated sessions, tokens, and audit records.',
+      }),
+    ]),
+    deleteForm,
+  ]);
+
   return el('div', { className: 'stack-lg view-enter' }, [
     el('div', { className: 'page-header' }, [
       el('div', {}, [
         el('h1', { className: 'page-title', text: 'Settings' }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Configure security notification preferences and workspace behavior.',
+          text: 'Configure security notification preferences, export your data, or remove your account.',
         }),
       ]),
     ]),
@@ -1130,6 +1485,8 @@ function buildSettingsSection(overview, actions) {
         el('div', {}, [saveBtn]),
       ]),
     ]),
+    dataPrivacyCard,
+    dangerCard,
   ]);
 }
 

@@ -54,3 +54,15 @@ test('TOTP generator and verifier validate RFC 6238 6-digit codes', () => {
   assert.equal(verifyTotpCode(secret, code, 1, now), true);
   assert.equal(verifyTotpCode(secret, '000000', 0, now + 300000), false);
 });
+
+test('CSV export neutralizes formula injection and escapes quotes', async () => {
+  const { sanitizeCsvCell, buildCsvDocument } = await import('../src/utils/export.js');
+  assert.equal(sanitizeCsvCell('=SUM(A1:A2)'), '"\'=SUM(A1:A2)"');
+  assert.equal(sanitizeCsvCell('+cmd'), '"\'+cmd"');
+  assert.equal(sanitizeCsvCell('-100'), '"\'-100"');
+  assert.equal(sanitizeCsvCell('@risk'), '"\'@risk"');
+  assert.equal(sanitizeCsvCell('hello "world"'), '"hello ""world"""');
+
+  const csv = buildCsvDocument(['Event', 'Note'], [['login', '=1+1']]);
+  assert.equal(csv, '"Event","Note"\r\n"login","\'=1+1"');
+});

@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import {
+  deleteAccount,
   deleteOtherSessions,
   deleteSession,
   disableTwoFactor,
   enableTwoFactor,
+  exportAccountData,
+  exportActivity,
   getActivity,
   getProfile,
   getSessions,
@@ -34,6 +37,10 @@ export function createUserRouter() {
   router.delete('/sessions', verifyCsrf, deleteOtherSessions);
 
   router.get('/activity', getActivity);
+  router.get('/activity/export', exportActivity);
+
+  router.get('/export', exportAccountData);
+  router.delete('/account', verifyCsrf, deleteAccount);
 
   router.post('/2fa/setup', verifyCsrf, setupTwoFactor);
   router.post('/2fa/enable', verifyCsrf, enableTwoFactor);

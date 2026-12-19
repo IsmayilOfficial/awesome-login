@@ -18,6 +18,10 @@ const STATIC_ICONS = {
   logout: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`,
   google: `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M21.35 11.1h-9.17v2.98h5.27c-.23 1.47-1.72 4.3-5.27 4.3-3.17 0-5.76-2.63-5.76-5.88s2.59-5.88 5.76-5.88c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.81 4.11 14.7 3.2 12.18 3.2 7.22 3.2 3.2 7.22 3.2 12.5s4.02 9.3 8.98 9.3c5.19 0 8.63-3.65 8.63-8.79 0-.59-.06-1.04-.14-1.91z"/></svg>`,
   github: `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.05 1.53 1.05.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.04 1.03-2.75-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05a9.3 9.3 0 0 1 5 0c1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.46.1 2.72.64.71 1.03 1.63 1.03 2.75 0 3.94-2.34 4.8-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/></svg>`,
+  copy: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  download: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  search: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`,
+  trash: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
 };
 
 export function svgIcon(name, className = '') {
@@ -248,6 +252,89 @@ export function showToast(message, type = 'info') {
   closeBtn.addEventListener('click', remove);
   region.appendChild(toast);
   window.setTimeout(remove, 4200);
+}
+
+export async function copyTextToClipboard(text) {
+  const value = String(text ?? '');
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to legacy textarea copy for restricted iframe contexts
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = value;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
+export function createCopyButton(getText, { label = 'Copy', compact = false, successMessage = 'Copied to clipboard.' } = {}) {
+  let resetTimer = null;
+  const btn = el(
+    'button',
+    {
+      type: 'button',
+      className: compact ? 'copy-icon-btn' : 'btn btn-secondary btn-sm copy-text-btn',
+      'aria-label': label,
+      title: label,
+    },
+    compact ? [svgIcon('copy')] : [svgIcon('copy'), el('span', { text: label })]
+  );
+
+  btn.addEventListener('click', async () => {
+    const value = typeof getText === 'function' ? getText() : getText;
+    const copied = await copyTextToClipboard(value);
+    if (!copied) {
+      showToast('Copy unavailable in this browser context.', 'error');
+      return;
+    }
+    showToast(successMessage, 'success');
+    btn.classList.add('copied');
+    clearEl(btn);
+    if (compact) {
+      btn.appendChild(svgIcon('check'));
+    } else {
+      btn.appendChild(svgIcon('check'));
+      btn.appendChild(el('span', { text: 'Copied' }));
+    }
+    if (resetTimer) window.clearTimeout(resetTimer);
+    resetTimer = window.setTimeout(() => {
+      btn.classList.remove('copied');
+      clearEl(btn);
+      if (compact) {
+        btn.appendChild(svgIcon('copy'));
+      } else {
+        btn.appendChild(svgIcon('copy'));
+        btn.appendChild(el('span', { text: label }));
+      }
+    }, 1800);
+  });
+
+  return btn;
+}
+
+export function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function confirmDialog({ title, message, confirmLabel = 'Confirm', danger = false }) {

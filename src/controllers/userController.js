@@ -4,7 +4,10 @@ import {
   beginTwoFactorSetup,
   changeUserPassword,
   confirmTwoFactorSetup,
+  deleteUserAccount,
   disableTwoFactorAuth,
+  exportActivityCsv,
+  exportUserAccountData,
   getUserOverview,
   listUserActivity,
   listUserSessions,
@@ -152,17 +155,59 @@ export function deleteOtherSessions(req, res, next) {
 export function getActivity(req, res, next) {
   try {
     const category = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
     const limit = req.query.limit;
-    const activity = listUserActivity(req.auth.user.id, { category, limit });
-    res.status(200).json({ activity });
+    const activity = listUserActivity(req.auth.user.id, { category, search, limit });
+    res.status(200).json({ activity, total: activity.length });
   } catch (err) {
     next(err);
   }
 }
 
-export function setupTwoFactor(req, res, next) {
+export function exportActivity(req, res, next) {
   try {
-    const setupData = beginTwoFactorSetup(req.auth.user.id);
+    const category = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const csv = exportActivityCsv(req.auth.user.id, { category, search });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="nexus-auth-activity.csv"');
+    res.status(200).send(csv);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function exportAccountData(req, res, next) {
+  try {
+    const payload = exportUserAccountData(req.auth.user.id, req.auth.session.id);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="nexus-auth-account-data.json"');
+    res.status(200).send(JSON.stringify(payload, null, 2));
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function deleteAccount(req, res, next) {
+  try {
+    const { currentPassword, confirmEmail } = req.body || {};
+    await deleteUserAccount(req.auth.user.id, {
+      currentPassword,
+      confirmEmail,
+    });
+    res.clearCookie(config.sessionCookieName, getCookieOptions(req, { httpOnly: true }));
+    res.status(200).json({
+      deleted: true,
+      message: 'Your account and associated data have been permanently deleted.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function setupTwoFactor(req, res, next) {
+  try {
+    const setupData = await beginTwoFactorSetup(req.auth.user.id);
     res.status(200).json(setupData);
   } catch (err) {
     next(err);
