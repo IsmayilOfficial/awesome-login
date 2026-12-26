@@ -24,6 +24,13 @@ import {
   listUserPasskeys,
   renameUserPasskey,
 } from '../services/passkeyService.js';
+import {
+  AVAILABLE_TOKEN_SCOPES,
+  createUserToken,
+  deleteRevokedToken,
+  listUserTokens,
+  revokeUserToken,
+} from '../services/tokenService.js';
 import { extractClientIp } from '../utils/userAgent.js';
 
 function getAppOrigin(req) {
@@ -37,7 +44,7 @@ function getAppOrigin(req) {
 
 export function overview(req, res, next) {
   try {
-    const data = getUserOverview(req.auth.user.id, req.auth.session.id);
+    const data = getUserOverview(req.auth.user.id, req.auth.session?.id || null);
     res.status(200).json(data);
   } catch (err) {
     next(err);
@@ -119,7 +126,7 @@ export async function updatePassword(req, res, next) {
 
 export function getSessions(req, res, next) {
   try {
-    const sessions = listUserSessions(req.auth.user.id, req.auth.session.id);
+    const sessions = listUserSessions(req.auth.user.id, req.auth.session?.id || null);
     res.status(200).json({ sessions });
   } catch (err) {
     next(err);
@@ -128,7 +135,7 @@ export function getSessions(req, res, next) {
 
 export function deleteSession(req, res, next) {
   try {
-    const result = revokeUserSession(req.auth.user.id, req.params.id, req.auth.session.id, {
+    const result = revokeUserSession(req.auth.user.id, req.params.id, req.auth.session?.id || null, {
       ipAddress: extractClientIp(req),
       userAgent: req.headers['user-agent'] || '',
     });
@@ -186,7 +193,7 @@ export function exportActivity(req, res, next) {
 
 export function exportAccountData(req, res, next) {
   try {
-    const payload = exportUserAccountData(req.auth.user.id, req.auth.session.id);
+    const payload = exportUserAccountData(req.auth.user.id, req.auth.session?.id || null);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="nexus-auth-account-data.json"');
     res.status(200).send(JSON.stringify(payload, null, 2));
@@ -321,6 +328,67 @@ export function removePasskey(req, res, next) {
     res.status(200).json({
       ...result,
       message: 'Passkey removed.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getTokens(req, res, next) {
+  try {
+    const tokens = listUserTokens(req.auth.user.id);
+    res.status(200).json({
+      tokens,
+      availableScopes: AVAILABLE_TOKEN_SCOPES,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function createToken(req, res, next) {
+  try {
+    const { name, scopes, expiresInDays } = req.body || {};
+    const result = createUserToken(req.auth.user.id, {
+      name,
+      scopes,
+      expiresInDays,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(201).json({
+      ...result,
+      message: `API token "${result.token.name}" created. Copy it now — it will not be shown again.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function revokeToken(req, res, next) {
+  try {
+    const token = revokeUserToken(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      token,
+      message: `API token "${token.name}" revoked.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function removeToken(req, res, next) {
+  try {
+    const result = deleteRevokedToken(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      message: 'API token record deleted.',
     });
   } catch (err) {
     next(err);

@@ -14,6 +14,7 @@ import {
   svgIcon,
   triggerBlobDownload,
 } from './ui.js';
+import { openCommandPalette } from './commandPalette.js';
 import { formatDateOnly, formatDateTime, validateEmail, validateFullName } from './validation.js';
 import { createPasskeyCredential, isWebAuthnSupported } from './webauthn.js';
 
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { path: '/security', label: 'Security', icon: 'security' },
   { path: '/dashboard/sessions', label: 'Sessions', icon: 'sessions' },
   { path: '/dashboard/activity', label: 'Activity', icon: 'activity' },
+  { path: '/dashboard/tokens', label: 'API Tokens', icon: 'key' },
   { path: '/dashboard/settings', label: 'Settings', icon: 'settings' },
 ];
 
@@ -148,6 +150,19 @@ function buildOverviewSection(overview, actions) {
       el('div', { className: 'kv-row' }, [
         el('span', { className: 'kv-key', text: 'Member since' }),
         el('span', { className: 'kv-val tabular', text: formatDateOnly(user.createdAt) }),
+      ]),
+      el('div', { className: 'kv-row' }, [
+        el('span', { className: 'kv-key', text: 'Active API tokens' }),
+        el('span', { className: 'kv-val kv-val-inline' }, [
+          el('span', { className: 'tabular', text: String(stats.activeTokensCount || 0) }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-ghost btn-sm',
+            text: 'Manage',
+            style: 'min-height: 28px; padding: 2px 8px;',
+            onClick: () => actions.navigate('/dashboard/tokens'),
+          }),
+        ]),
       ]),
       el('div', { className: 'kv-row' }, [
         el('span', { className: 'kv-key', text: 'Last sign-in' }),
@@ -1512,6 +1527,394 @@ function buildActivitySection() {
   ]);
 }
 
+function buildTokensSection() {
+  const params = new URLSearchParams(window.location.search);
+  let formVisible = params.get('create') === '1';
+
+  const revealSlot = el('div');
+  const formSlot = el('div');
+  const listSlot = el('div');
+  const countLabel = el('span', { className: 'result-count', text: '' });
+
+  let availableScopes = [
+    { id: 'profile:read', label: 'Read profile', description: 'View account profile details and overview summary.' },
+    { id: 'sessions:read', label: 'Read sessions', description: 'List active authenticated browsers and devices.' },
+    { id: 'sessions:revoke', label: 'Revoke sessions', description: 'Terminate active device sessions remotely.' },
+    { id: 'activity:read', label: 'Read activity logs', description: 'Query and export account audit events.' },
+    { id: 'passkeys:read', label: 'Read passkeys', description: 'List registered passkey metadata (never exposes keys).' },
+    { id: 'account:export', label: 'Export account data', description: 'Download the portable JSON account archive.' },
+  ];
+
+  const toggleCreateBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      onClick: () => {
+        formVisible = !formVisible;
+        renderCreateForm();
+      },
+    },
+    [svgIcon('plus'), el('span', { text: 'New API token' })]
+  );
+
+  function renderOneTimeReveal(createdToken, plainToken) {
+    clearEl(revealSlot);
+    const sampleEndpoint = createdToken.scopes.includes('profile:read')
+      ? '/api/auth/me'
+      : createdToken.scopes.includes('sessions:read')
+        ? '/api/user/sessions'
+        : createdToken.scopes.includes('activity:read')
+          ? '/api/user/activity'
+          : createdToken.scopes.includes('passkeys:read')
+            ? '/api/user/passkeys'
+            : createdToken.scopes.includes('account:export')
+              ? '/api/user/export'
+              : '/api/auth/me';
+
+    const curlSnippet = `curl -H "Authorization: Bearer ${plainToken}" \\\n  ${window.location.origin}${sampleEndpoint}`;
+
+    const dismissBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      text: 'Done',
+      onClick: () => clearEl(revealSlot),
+    });
+
+    revealSlot.appendChild(
+      el('section', { className: 'surface-card token-reveal-card' }, [
+        createAlertBanner(
+          'success',
+          `Token "${createdToken.name}" created. Copy it now — for your security, this secret is stored only as a SHA-256 hash and cannot be shown again.`
+        ),
+        el('div', { className: 'stack-lg', style: 'gap: 14px;' }, [
+          el('div', { className: 'form-field' }, [
+            el('div', { className: 'form-label-row' }, [
+              el('span', { className: 'form-label', text: 'Personal access token' }),
+              createCopyButton(plainToken, {
+                label: 'Copy token',
+                successMessage: 'API token copied to clipboard.',
+              }),
+            ]),
+            el('div', { className: 'secret-key-box', text: plainToken }),
+          ]),
+          el('div', { className: 'form-field' }, [
+            el('div', { className: 'form-label-row' }, [
+              el('span', { className: 'form-label', text: 'Quick start example' }),
+              createCopyButton(curlSnippet, {
+                label: 'Copy curl command',
+                compact: true,
+                successMessage: 'cURL snippet copied.',
+              }),
+            ]),
+            el('pre', { className: 'code-snippet mono', text: curlSnippet }),
+          ]),
+          el('div', { className: 'backup-actions-row' }, [dismissBtn]),
+        ]),
+      ])
+    );
+  }
+
+  function renderCreateForm() {
+    clearEl(formSlot);
+    if (!formVisible) return;
+
+    const alertSlot = el('div');
+    const nameInput = el('input', {
+      id: 'token-name-input',
+      type: 'text',
+      className: 'form-input',
+      placeholder: 'e.g. CI Audit Collector, Monitoring Script',
+      maxlength: '60',
+      required: true,
+    });
+
+    const expirySelect = el(
+      'select',
+      { id: 'token-expiry-select', className: 'form-input' },
+      [
+        el('option', { value: '7', text: '7 days' }),
+        el('option', { value: '30', text: '30 days (recommended)', selected: 'selected' }),
+        el('option', { value: '90', text: '90 days' }),
+        el('option', { value: '365', text: '1 year' }),
+        el('option', { value: 'never', text: 'No expiration' }),
+      ]
+    );
+    expirySelect.value = '30';
+
+    const scopeCheckboxes = availableScopes.map((scope) => {
+      const cb = el('input', {
+        type: 'checkbox',
+        id: `scope-${scope.id}`,
+        className: 'checkbox-input',
+        value: scope.id,
+        checked: scope.id === 'profile:read',
+      });
+      return {
+        scope,
+        cb,
+        row: el('label', { className: 'scope-option', for: `scope-${scope.id}` }, [
+          cb,
+          el('div', { className: 'scope-copy' }, [
+            el('span', { className: 'scope-id mono', text: scope.id }),
+            el('span', { className: 'scope-desc', text: scope.description }),
+          ]),
+        ]),
+      };
+    });
+
+    const submitBtn = el('button', {
+      type: 'submit',
+      className: 'btn btn-primary btn-sm',
+      text: 'Generate token',
+    });
+
+    const cancelBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      text: 'Cancel',
+      onClick: () => {
+        formVisible = false;
+        renderCreateForm();
+      },
+    });
+
+    const form = el('form', { className: 'form-stack', novalidate: true }, [
+      alertSlot,
+      el('div', { className: 'token-form-grid' }, [
+        el('div', { className: 'form-field' }, [
+          el('label', { className: 'form-label', for: 'token-name-input', text: 'Token name' }),
+          nameInput,
+        ]),
+        el('div', { className: 'form-field' }, [
+          el('label', { className: 'form-label', for: 'token-expiry-select', text: 'Expiration' }),
+          expirySelect,
+        ]),
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('span', { className: 'form-label', text: 'Permission scopes' }),
+        el('div', { className: 'scope-grid' }, scopeCheckboxes.map((item) => item.row)),
+        el('span', {
+          className: 'field-hint',
+          text: 'API tokens cannot change passwords, manage 2FA/passkeys, create other tokens, or delete your account.',
+        }),
+      ]),
+      el('div', { className: 'backup-actions-row' }, [submitBtn, cancelBtn]),
+    ]);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearEl(alertSlot);
+
+      const selectedScopes = scopeCheckboxes.filter((s) => s.cb.checked).map((s) => s.scope.id);
+      if (!nameInput.value.trim()) {
+        alertSlot.appendChild(createAlertBanner('error', 'Enter a descriptive name for this token.'));
+        nameInput.focus();
+        return;
+      }
+      if (selectedScopes.length === 0) {
+        alertSlot.appendChild(createAlertBanner('error', 'Select at least one permission scope.'));
+        return;
+      }
+
+      setButtonLoading(submitBtn, true, 'Generating...', 'Generate token');
+      try {
+        const expiryVal = expirySelect.value === 'never' ? null : Number(expirySelect.value);
+        const res = await apiRequest('/api/user/tokens', {
+          method: 'POST',
+          body: {
+            name: nameInput.value.trim(),
+            scopes: selectedScopes,
+            expiresInDays: expiryVal,
+          },
+        });
+        formVisible = false;
+        renderCreateForm();
+        renderOneTimeReveal(res.token, res.plainToken);
+        showToast('API token created.', 'success');
+        await loadTokens();
+      } catch (err) {
+        alertSlot.appendChild(createAlertBanner('error', err.message));
+      } finally {
+        setButtonLoading(submitBtn, false, 'Generating...', 'Generate token');
+      }
+    });
+
+    formSlot.appendChild(
+      el('section', { className: 'surface-card' }, [
+        el('div', { className: 'section-header' }, [
+          el('div', {}, [
+            el('h2', { className: 'section-title', text: 'Create scoped API token' }),
+            el('p', {
+              className: 'section-subtitle',
+              text: 'Grant least-privilege Bearer access to specific NEXUS AUTH endpoints.',
+            }),
+          ]),
+        ]),
+        form,
+      ])
+    );
+    window.setTimeout(() => nameInput.focus(), 10);
+  }
+
+  async function loadTokens() {
+    clearEl(listSlot);
+    listSlot.appendChild(el('div', { className: 'skeleton-line', style: 'width: 60%; margin: 18px 0;' }));
+    try {
+      const res = await apiRequest('/api/user/tokens');
+      if (Array.isArray(res.availableScopes) && res.availableScopes.length > 0) {
+        availableScopes = res.availableScopes;
+      }
+      const tokens = res.tokens || [];
+      const activeCount = tokens.filter((t) => t.status === 'active').length;
+      countLabel.textContent = `${activeCount} active · ${tokens.length} total`;
+
+      clearEl(listSlot);
+      if (tokens.length === 0) {
+        listSlot.appendChild(
+          el('div', {
+            className: 'empty-state',
+            text: 'No API tokens issued yet. Create a scoped personal access token to automate session auditing or profile lookups.',
+          })
+        );
+        return;
+      }
+
+      listSlot.appendChild(
+        el(
+          'div',
+          { className: 'token-list' },
+          tokens.map((tok) => {
+            const statusClass =
+              tok.status === 'active'
+                ? 'status-ok'
+                : tok.status === 'expired'
+                  ? 'status-warn'
+                  : 'status-err';
+            const statusLabel =
+              tok.status === 'active' ? 'Active' : tok.status === 'expired' ? 'Expired' : 'Revoked';
+
+            const expiryMeta = tok.expiresAt
+              ? tok.status === 'expired'
+                ? `Expired ${formatDateOnly(tok.expiresAt)}`
+                : `Expires ${formatDateOnly(tok.expiresAt)}`
+              : 'Never expires';
+
+            const lastUsedMeta = tok.lastUsedAt
+              ? `Last used ${formatDateTime(tok.lastUsedAt)}${tok.lastUsedIp ? ` (${tok.lastUsedIp})` : ''}`
+              : 'Never used';
+
+            const actionBtn =
+              tok.status === 'active'
+                ? el('button', {
+                    type: 'button',
+                    className: 'btn btn-danger btn-sm',
+                    text: 'Revoke',
+                    onClick: async () => {
+                      const confirmed = await confirmDialog({
+                        title: `Revoke "${tok.name}"?`,
+                        message: 'Any script or client using this Bearer token will immediately receive 401 Unauthorized responses.',
+                        confirmLabel: 'Revoke token',
+                        danger: true,
+                      });
+                      if (!confirmed) return;
+                      try {
+                        const r = await apiRequest(`/api/user/tokens/${encodeURIComponent(tok.id)}/revoke`, {
+                          method: 'POST',
+                        });
+                        showToast(r.message, 'info');
+                        await loadTokens();
+                      } catch (err) {
+                        showToast(err.message, 'error');
+                      }
+                    },
+                  })
+                : el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-sm',
+                      onClick: async () => {
+                        const confirmed = await confirmDialog({
+                          title: `Delete record "${tok.name}"?`,
+                          message: 'Remove this inactive token entry from your list.',
+                          confirmLabel: 'Delete record',
+                          danger: true,
+                        });
+                        if (!confirmed) return;
+                        try {
+                          const r = await apiRequest(`/api/user/tokens/${encodeURIComponent(tok.id)}`, {
+                            method: 'DELETE',
+                          });
+                          showToast(r.message, 'info');
+                          await loadTokens();
+                        } catch (err) {
+                          showToast(err.message, 'error');
+                        }
+                      },
+                    },
+                    [svgIcon('trash'), el('span', { text: 'Delete' })]
+                  );
+
+            return el('div', { className: 'token-row' }, [
+              el('div', { className: 'token-info' }, [
+                el('div', { className: 'token-title-row' }, [
+                  el('span', { className: 'session-device', text: tok.name }),
+                  el('span', { className: `status-inline ${statusClass}`, text: `· ${statusLabel}` }),
+                ]),
+                el('div', { className: 'token-meta-row' }, [
+                  el('span', { className: 'mono field-hint', text: `${tok.tokenPrefix}…` }),
+                  el('span', { className: 'field-hint', text: `· Created ${formatDateOnly(tok.createdAt)} · ${expiryMeta}` }),
+                ]),
+                el('div', { className: 'field-hint', text: lastUsedMeta }),
+                el('div', {
+                  className: 'token-scopes-line mono',
+                  text: `Scopes: ${tok.scopes.join(', ')}`,
+                }),
+              ]),
+              el('div', { className: 'passkey-actions' }, [actionBtn]),
+            ]);
+          })
+        )
+      );
+    } catch (err) {
+      clearEl(listSlot);
+      listSlot.appendChild(createAlertBanner('error', err.message));
+    }
+  }
+
+  renderCreateForm();
+  loadTokens();
+
+  return el('div', { className: 'stack-lg view-enter' }, [
+    el('div', { className: 'page-header' }, [
+      el('div', {}, [
+        el('h1', { className: 'page-title', text: 'API Tokens' }),
+        el('p', {
+          className: 'page-subtitle',
+          text: 'Issue scoped Bearer tokens for scripts and integrations. Secrets are hashed with SHA-256 and displayed only once.',
+        }),
+      ]),
+      toggleCreateBtn,
+    ]),
+    revealSlot,
+    formSlot,
+    el('section', { className: 'surface-card' }, [
+      el('div', { className: 'section-header' }, [
+        el('div', {}, [
+          el('h2', { className: 'section-title', text: 'Issued tokens' }),
+          el('p', {
+            className: 'section-subtitle',
+            text: 'Use Authorization: Bearer <token> on matching scoped API endpoints.',
+          }),
+        ]),
+        countLabel,
+      ]),
+      listSlot,
+    ]),
+  ]);
+}
+
 function buildSettingsSection(overview, actions) {
   const settings = overview.user.settings || {};
   const toggles = [
@@ -1856,12 +2259,28 @@ export function renderDashboardView(root, route, state, actions) {
         el('span', { className: 'breadcrumb-current', text: activeNav.label }),
       ]),
     ]),
-    el('button', {
-      type: 'button',
-      className: 'btn btn-secondary btn-sm',
-      text: 'Sign out',
-      onClick: () => actions.logout(),
-    }),
+    el('div', { className: 'topbar-actions' }, [
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'cmd-trigger-btn',
+          'aria-label': 'Open command palette',
+          onClick: () => openCommandPalette(),
+        },
+        [
+          svgIcon('search', 'cmd-trigger-icon'),
+          el('span', { className: 'cmd-trigger-label', text: 'Quick jump…' }),
+          el('kbd', { className: 'cmd-kbd', text: 'Ctrl K' }),
+        ]
+      ),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        text: 'Sign out',
+        onClick: () => actions.logout(),
+      }),
+    ]),
   ]);
 
   const mainViewport = el('main', { className: 'workspace-main' }, [topbar, contentArea]);
@@ -1878,6 +2297,8 @@ export function renderDashboardView(root, route, state, actions) {
       contentArea.appendChild(buildSessionsSection(overview, actions));
     } else if (route === '/dashboard/activity') {
       contentArea.appendChild(buildActivitySection());
+    } else if (route === '/dashboard/tokens') {
+      contentArea.appendChild(buildTokensSection());
     } else if (route === '/dashboard/settings') {
       contentArea.appendChild(buildSettingsSection(overview, actions));
     } else {

@@ -35,8 +35,8 @@ It pairs a dark glassmorphic interface with server-side session isolation, adapt
 
 ![NEXUS AUTH Dashboard Overview](docs/screenshots/dashboard-overview.jpg)
 
-- **Workspace shell**: Persistent sidebar navigation (**Overview**, **Profile**, **Security**, **Sessions**, **Activity**, **Settings**) with responsive slide-out mobile drawer and contextual top breadcrumb bar.
-- **Live identity metrics**: Displays account status, email verification state, active device session count, two-factor protection status, and stored password health score.
+- **Workspace shell**: Persistent sidebar navigation (**Overview**, **Profile**, **Security**, **Sessions**, **API Tokens**, **Activity**, **Settings**) with responsive slide-out mobile drawer, contextual top breadcrumb bar, and a `Ctrl+K` / `Cmd+K` **Command Palette** for instant navigation and quick actions.
+- **Live identity metrics**: Displays account status, email verification state, active device session count, active API token count, two-factor protection status, and stored password health score.
 - **Identity & session summaries**: Shows registration date, last login timestamp, account ID, currently active browsers/devices, and recent chronological security events.
 
 ---
@@ -60,6 +60,8 @@ It pairs a dark glassmorphic interface with server-side session isolation, adapt
 | **Profile Management** | `/profile` | Edit display name, initiate email change with pending-verification lock until verified, resend verification link, select geometric monogram presets or upload & resize custom image avatars |
 | **Security Center** | `/security` | WebAuthn passkey registration/rename/removal, password rotation & strength tracking, real RFC 6238 TOTP 2FA with server-generated scannable QR code, copyable secret/URI, 8 backup codes with copy/download actions & remaining count, session revocation, login history |
 | **Session Control** | `/dashboard/sessions` | Inspect parsed device/OS, IP address, sign-in time, and expiry; revoke individual sessions or sign out all other sessions |
+| **API Tokens** | `/dashboard/tokens` | Mint scoped personal Bearer tokens (`nx_pat_...`) with 6 granular permissions, selectable expiry (`7`/`30`/`90`/`365` days or never), one-time reveal with copy & `curl` snippet, `last_used_at`/`last_used_ip` tracking, instant revocation, and deletion |
+| **Command Palette** | `Ctrl+K` / `Cmd+K` (authenticated workspace) | Keyboard-accessible quick jumper to switch dashboard views, open token creation, copy account ID, export CSV/JSON, or sign out |
 | **Activity Audit Log** | `/dashboard/activity` | Live search + category filter (`All events`, `Sign-ins`, `Security`, `Account`) with match counter and formula-safe CSV export |
 | **Account Settings** | `/dashboard/settings` | Persisted notification preferences, reduced-motion toggle, portable JSON account data export, and verified permanent account deletion |
 
@@ -80,7 +82,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 
 - **Runtime & Framework**: Node.js 22 + Express 5 (`src/app.js`, `server.js`)
 - **Database**: SQLite via Node's built-in `node:sqlite` (`DatabaseSync`) configured with `WAL` journal mode, `foreign_keys = ON`, and `busy_timeout = 5000`
-- **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `dashboard.js`, `api.js`, `ui.js`, `validation.js`, `webauthn.js`)
+- **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `commandPalette.js`, `dashboard.js`, `api.js`, `ui.js`, `validation.js`, `webauthn.js`)
 - **Passkeys & WebAuthn**: `@simplewebauthn/server` for standards-compliant FIDO2 attestation/assertion verification paired with the native browser `navigator.credentials` API
 - **QR Code Generation**: Server-side `qrcode` PNG data URL rendering so TOTP secrets never leave the server to third-party services
 - **Email Delivery**: `nodemailer` SMTP transport with a safe development console fallback when SMTP variables are unset
@@ -105,6 +107,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │       ├── api.js
 │       ├── app.js
 │       ├── auth.js
+│       ├── commandPalette.js
 │       ├── dashboard.js
 │       ├── ui.js
 │       ├── validation.js
@@ -132,6 +135,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │   │   ├── emailService.js
 │   │   ├── oauthService.js
 │   │   ├── passkeyService.js
+│   │   ├── tokenService.js
 │   │   └── userService.js
 │   └── utils/
 │       ├── crypto.js
@@ -142,6 +146,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 ├── tests/
 │   ├── auth.test.js
 │   ├── passkeys.test.js
+│   ├── tokens.test.js
 │   └── validation.test.js
 ├── .env.example
 ├── .gitignore
@@ -161,6 +166,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 5. **Non-Enumerating Recovery & Single-Use Tokens**: `POST /api/auth/forgot-password` always returns a neutral confirmation message regardless of whether the email exists, never exposes reset tokens in HTTP responses, expires reset tokens after 15 minutes, invalidates prior tokens, and revokes all active sessions upon password reset.
 6. **Parameterized Queries & Safe Rendering**: All SQLite statements use `?` parameter binding, and the frontend builds dynamic content with `textContent` and DOM element builders rather than raw HTML string interpolation.
 7. **HTTP Security Headers**: Enforces `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`.
+8. **Scoped Personal API Tokens**: Bearer tokens (`nx_pat_...`) are stored exclusively as SHA-256 hashes, shown once at creation, enforce least-privilege per-route scopes, never fall back to session cookies when an `Authorization` header is invalid, and are blocked from sensitive session-only mutations (password changes, 2FA, passkeys, token management, and account deletion).
 
 ---
 
@@ -175,6 +181,7 @@ Initialized automatically in `src/database/schema.js`:
 - **`two_factor_challenges`**: Short-lived (5-minute) single-use login challenge tokens issued between password verification and 2FA completion.
 - **`webauthn_credentials`**: Registered passkey public keys (`credential_id`, COSE `public_key`, signature `counter`, `device_type`, `backed_up`, `transports_json`, `name`, `last_used_at`).
 - **`webauthn_challenges`**: Short-lived (5-minute) single-use challenges bound to the initiating `rp_id`, `origin`, and hashed flow token.
+- **`api_tokens`**: Personal Bearer tokens (`name`, `token_prefix`, unique SHA-256 `token_hash`, `scopes_json`, `expires_at`, `last_used_at`, `last_used_ip`, `revoked_at`, `created_at`) cascading on user deletion.
 - **`activity_logs`**: Chronological audit events (`event_type`, `category`, `description`, `status`, `ip_address`, `user_agent`, `created_at`).
 
 ---
@@ -220,11 +227,17 @@ Initialized automatically in `src/database/schema.js`:
 | `POST` | `/api/user/2fa/setup` | Yes | Yes | Generates TOTP base32 secret, `otpauth://` URI, and server-side QR data URL |
 | `POST` | `/api/user/2fa/enable` | Yes | Yes | Verifies 6-digit TOTP code, enables 2FA, returns 8 backup codes |
 | `POST` | `/api/user/2fa/disable` | Yes | Yes | Verifies current password + TOTP code and disables 2FA |
-| `GET` | `/api/user/passkeys` | Yes | No | Lists the authenticated user's registered passkeys (public metadata only) |
-| `POST` | `/api/user/passkeys/register/options` | Yes | Yes | Generates single-use WebAuthn registration options excluding existing keys |
-| `POST` | `/api/user/passkeys/register/verify` | Yes | Yes | Verifies attestation response and persists the new passkey (`201`) |
-| `PATCH` | `/api/user/passkeys/:id` | Yes | Yes | Renames a passkey owned by the authenticated user |
-| `DELETE` | `/api/user/passkeys/:id` | Yes | Yes | Removes a passkey owned by the authenticated user |
+| `GET` | `/api/user/passkeys` | Yes (`passkeys:read`) | No | Lists the authenticated user's registered passkeys (public metadata only) |
+| `POST` | `/api/user/passkeys/register/options` | Session only | Yes | Generates single-use WebAuthn registration options excluding existing keys |
+| `POST` | `/api/user/passkeys/register/verify` | Session only | Yes | Verifies attestation response and persists the new passkey (`201`) |
+| `PATCH` | `/api/user/passkeys/:id` | Session only | Yes | Renames a passkey owned by the authenticated user |
+| `DELETE` | `/api/user/passkeys/:id` | Session only | Yes | Removes a passkey owned by the authenticated user |
+| `GET` | `/api/user/tokens` | Session only | No | Lists the user's API tokens (metadata only) and available scopes |
+| `POST` | `/api/user/tokens` | Session only | Yes | Creates a scoped personal API token and returns plaintext once (`201`) |
+| `POST` | `/api/user/tokens/:id/revoke` | Session only | Yes | Immediately revokes an active API token owned by the user |
+| `DELETE` | `/api/user/tokens/:id` | Session only | Yes | Permanently deletes an API token record owned by the user |
+
+> **Bearer Token Scopes**: `GET /api/auth/me`, `GET /api/user/overview`, and `GET /api/user/profile` accept `profile:read`; `GET /api/user/sessions` accepts `sessions:read`; `DELETE /api/user/sessions/:id` accepts `sessions:revoke`; `GET /api/user/activity` and `/export` accept `activity:read`; `GET /api/user/passkeys` accepts `passkeys:read`; `GET /api/user/export` accepts `account:export`. All other state-changing and credential endpoints require a browser session cookie and CSRF token.
 
 ---
 

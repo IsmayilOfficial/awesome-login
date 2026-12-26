@@ -61,6 +61,11 @@ export function verifyCsrf(req, res, next) {
     return next();
   }
 
+  const authHeader = req.headers?.authorization;
+  if (typeof authHeader === 'string' && authHeader.trim().startsWith('Bearer ')) {
+    return next();
+  }
+
   if (!isOriginAllowed(req)) {
     return res.status(403).json({
       error: 'Cross-origin request rejected.',

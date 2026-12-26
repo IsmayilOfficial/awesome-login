@@ -15,7 +15,7 @@ import {
   verifyEmail,
   verifyTwoFactor,
 } from '../controllers/authController.js';
-import { requireAuth } from '../middleware/authMiddleware.js';
+import { requireAuth, requireScope, requireSessionAuth } from '../middleware/authMiddleware.js';
 import { verifyCsrf } from '../middleware/csrfMiddleware.js';
 import { createRateLimiter } from '../middleware/rateLimitMiddleware.js';
 
@@ -44,8 +44,8 @@ export function createAuthRouter({ rateLimitMax = 20 } = {}) {
   router.post('/2fa/verify', verifyCsrf, authRateLimiter, verifyTwoFactor);
   router.post('/passkey/login/options', verifyCsrf, authRateLimiter, passkeyLoginOptions);
   router.post('/passkey/login/verify', verifyCsrf, authRateLimiter, passkeyLoginVerify);
-  router.post('/logout', verifyCsrf, requireAuth, logout);
-  router.get('/me', requireAuth, me);
+  router.post('/logout', verifyCsrf, requireAuth, requireSessionAuth, logout);
+  router.get('/me', requireAuth, requireScope('profile:read'), me);
 
   router.post('/forgot-password', verifyCsrf, recoveryRateLimiter, forgotPassword);
   router.post('/reset-password', verifyCsrf, recoveryRateLimiter, resetPassword);

@@ -189,10 +189,18 @@ export function logout(req, res) {
 }
 
 export function me(req, res) {
+  if (req.auth.authMethod === 'api_token') {
+    return res.status(200).json({
+      user: req.auth.user,
+      authMethod: 'api_token',
+      token: req.auth.token,
+    });
+  }
   const csrfToken = issueCsrfToken(req, res);
-  res.status(200).json({
+  return res.status(200).json({
     user: req.auth.user,
     session: req.auth.session,
+    authMethod: 'session',
     csrfToken,
   });
 }

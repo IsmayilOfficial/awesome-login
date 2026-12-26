@@ -22,6 +22,7 @@ import {
 import { formatPublicUser, logActivity } from './authService.js';
 import { sendEmailVerification } from './emailService.js';
 import { listUserPasskeys } from './passkeyService.js';
+import { countActiveUserTokens, listUserTokens } from './tokenService.js';
 
 export function getUserOverview(userId, currentSessionId) {
   const db = getDatabase(config.dbPath);
@@ -79,6 +80,7 @@ export function getUserOverview(userId, currentSessionId) {
       recentEventsCount: activityRows.length,
       hasPassword: Boolean(userRow.password_hash),
       passkeysCount: passkeys.length,
+      activeTokensCount: countActiveUserTokens(userId),
       backupCodesRemaining: (() => {
         if (!userRow.two_factor_enabled || !userRow.two_factor_backup_codes) return 0;
         try {
@@ -537,12 +539,14 @@ export function exportUserAccountData(userId, currentSessionId) {
 
   const activityLogs = listUserActivity(userId, { limit: 500 });
   const passkeys = listUserPasskeys(userId);
+  const apiTokens = listUserTokens(userId);
 
   return {
     exportedAt: new Date().toISOString(),
     platform: 'NEXUS AUTH',
     account: formatPublicUser(userRow),
     passkeys,
+    apiTokens,
     sessions,
     activityLogs,
   };

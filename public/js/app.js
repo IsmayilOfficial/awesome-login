@@ -1,6 +1,7 @@
 import { apiRequest, ensureCsrfToken } from './api.js';
 import { renderAuthView } from './auth.js';
 import { renderDashboardView } from './dashboard.js';
+import { bindCommandPalette, unbindCommandPalette } from './commandPalette.js';
 import { initAmbientCanvas, showToast } from './ui.js';
 
 const PROTECTED_ROUTES = new Set([
@@ -9,6 +10,7 @@ const PROTECTED_ROUTES = new Set([
   '/security',
   '/dashboard/sessions',
   '/dashboard/activity',
+  '/dashboard/tokens',
   '/dashboard/settings',
 ]);
 
@@ -44,6 +46,7 @@ function updateDocumentTitle(route) {
     '/security': 'Security Center — NEXUS AUTH',
     '/dashboard/sessions': 'Active Sessions — NEXUS AUTH',
     '/dashboard/activity': 'Activity Log — NEXUS AUTH',
+    '/dashboard/tokens': 'API Tokens — NEXUS AUTH',
     '/dashboard/settings': 'Settings — NEXUS AUTH',
   };
   document.title = titles[route] || 'NEXUS AUTH — Enterprise Identity Platform';
@@ -72,8 +75,10 @@ function renderCurrentRoute() {
   document.body.classList.toggle('reduced-motion', Boolean(state.user?.settings?.reducedMotion));
 
   if (state.user && PROTECTED_ROUTES.has(route)) {
+    bindCommandPalette(state, actions);
     renderDashboardView(root, route, state, actions);
   } else {
+    unbindCommandPalette();
     renderAuthView(root, route, state, actions);
   }
 }

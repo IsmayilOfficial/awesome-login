@@ -146,4 +146,23 @@
   .passkey-actions {
     justify-content: flex-start;
   }
+
+  .token-form-grid,
+  .scope-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .token-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .cmd-trigger-label,
+  .cmd-trigger-btn .cmd-kbd {
+    display: none;
+  }
+
+  .cmd-trigger-btn {
+    padding: 6px 9px;
+  }
 }
