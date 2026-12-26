@@ -7,10 +7,11 @@
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node --check server.js && node --check src/app.js",
-    "lint": "node --check server.js && node --check src/app.js && node --check src/utils/export.js && node --check src/services/userService.js && node --check src/controllers/userController.js && node --check src/routes/userRoutes.js && node --check public/js/app.js && node --check public/js/auth.js && node --check public/js/dashboard.js && node --check public/js/ui.js && node --check public/js/api.js && node --check public/js/validation.js",
+    "lint": "node --check server.js && node --check src/app.js && node --check src/utils/export.js && node --check src/services/passkeyService.js && node --check src/services/userService.js && node --check src/controllers/authController.js && node --check src/controllers/userController.js && node --check src/routes/authRoutes.js && node --check src/routes/userRoutes.js && node --check public/js/app.js && node --check public/js/auth.js && node --check public/js/dashboard.js && node --check public/js/ui.js && node --check public/js/api.js && node --check public/js/validation.js && node --check public/js/webauthn.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
+    "@simplewebauthn/server": "^14.2.1",
     "bcryptjs": "^3.0.3",
     "cookie-parser": "^1.4.7",
     "dotenv": "^18.0.10",

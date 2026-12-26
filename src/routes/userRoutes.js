@@ -8,14 +8,19 @@ import {
   exportAccountData,
   exportActivity,
   getActivity,
+  getPasskeys,
   getProfile,
   getSessions,
   overview,
+  removePasskey,
   resendVerification,
   setupTwoFactor,
+  startPasskeyRegistration,
+  updatePasskey,
   updatePassword,
   updateProfile,
   updateSettings,
+  verifyPasskeyRegistration,
 } from '../controllers/userController.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
 import { verifyCsrf } from '../middleware/csrfMiddleware.js';
@@ -45,6 +50,12 @@ export function createUserRouter() {
   router.post('/2fa/setup', verifyCsrf, setupTwoFactor);
   router.post('/2fa/enable', verifyCsrf, enableTwoFactor);
   router.post('/2fa/disable', verifyCsrf, disableTwoFactor);
+
+  router.get('/passkeys', getPasskeys);
+  router.post('/passkeys/register/options', verifyCsrf, startPasskeyRegistration);
+  router.post('/passkeys/register/verify', verifyCsrf, verifyPasskeyRegistration);
+  router.patch('/passkeys/:id', verifyCsrf, updatePasskey);
+  router.delete('/passkeys/:id', verifyCsrf, removePasskey);
 
   return router;
 }

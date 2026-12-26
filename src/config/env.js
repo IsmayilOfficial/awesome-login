@@ -37,6 +37,13 @@ export function loadConfig() {
     rememberMeTtlMs: 30 * 24 * 60 * 60 * 1000, // 30 days
     resetTokenTtlMs: 15 * 60 * 1000, // 15 minutes
     emailVerifyTokenTtlMs: 24 * 60 * 60 * 1000, // 24 hours
+    webauthnChallengeTtlMs: 5 * 60 * 1000, // 5 minutes
+    webauthn: {
+      rpName: (process.env.WEBAUTHN_RP_NAME || 'NEXUS AUTH').trim(),
+      rpId: (process.env.WEBAUTHN_RP_ID || '').trim(),
+      origin: (process.env.WEBAUTHN_ORIGIN || '').trim().replace(/\/+$/, ''),
+      requireUserVerification: process.env.WEBAUTHN_REQUIRE_UV === 'true',
+    },
     smtp: {
       host: process.env.SMTP_HOST || '',
       port: Number.parseInt(process.env.SMTP_PORT || '587', 10) || 587,

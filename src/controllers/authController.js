@@ -15,6 +15,10 @@ import {
   completeOAuthLogin,
   getConfiguredProviders,
 } from '../services/oauthService.js';
+import {
+  beginPasskeyAuthentication,
+  completePasskeyAuthentication,
+} from '../services/passkeyService.js';
 import { constantTimeEqual, generateOpaqueToken } from '../utils/crypto.js';
 import { extractClientIp } from '../utils/userAgent.js';
 
@@ -125,6 +129,47 @@ export async function verifyTwoFactor(req, res, next) {
       csrfToken,
       usedBackupCode: result.usedBackupCode,
       message: 'Two-factor verification successful.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function passkeyLoginOptions(req, res, next) {
+  try {
+    const { email, rememberMe } = req.body || {};
+    const result = await beginPasskeyAuthentication({
+      email,
+      rememberMe: Boolean(rememberMe),
+      appOrigin: getAppOrigin(req),
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function passkeyLoginVerify(req, res, next) {
+  try {
+    const { challengeToken, response } = req.body || {};
+    const result = await completePasskeyAuthentication({
+      challengeToken,
+      response,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+
+    setSessionCookie(req, res, result.session);
+    const csrfToken = issueCsrfToken(req, res);
+
+    res.status(200).json({
+      user: result.user,
+      csrfToken,
+      userVerified: result.userVerified,
+      passkeyName: result.passkeyName,
+      message: result.userVerified
+        ? 'Signed in with biometric passkey.'
+        : 'Signed in with passkey.',
     });
   } catch (err) {
     next(err);

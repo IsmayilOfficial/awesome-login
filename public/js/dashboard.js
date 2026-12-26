@@ -15,6 +15,7 @@ import {
   triggerBlobDownload,
 } from './ui.js';
 import { formatDateOnly, formatDateTime, validateEmail, validateFullName } from './validation.js';
+import { createPasskeyCredential, isWebAuthnSupported } from './webauthn.js';
 
 const NAV_ITEMS = [
   { path: '/dashboard', label: 'Overview', icon: 'overview' },
@@ -75,10 +76,27 @@ function buildOverviewSection(overview, actions) {
       el('div', { className: 'metric-meta', text: 'Authenticated devices' }),
     ]),
     el('div', { className: 'surface-card' }, [
-      el('div', { className: 'metric-label', text: 'Two-factor auth' }),
-      el('div', { className: 'metric-value', text: user.twoFactorEnabled ? 'Enabled' : 'Disabled' }),
+      el('div', { className: 'metric-label', text: 'Multi-factor & passkeys' }),
+      el('div', {
+        className: 'metric-value',
+        text: user.twoFactorEnabled && (stats.passkeysCount || 0) > 0
+          ? 'TOTP + Passkey'
+          : (stats.passkeysCount || 0) > 0
+            ? `${stats.passkeysCount} ${stats.passkeysCount === 1 ? 'Passkey' : 'Passkeys'}`
+            : user.twoFactorEnabled
+              ? 'TOTP Active'
+              : 'Password Only',
+      }),
       el('div', { className: 'metric-meta' }, [
-        buildStatusIndicator(user.twoFactorEnabled, 'TOTP active', 'Recommended in Security'),
+        buildStatusIndicator(
+          user.twoFactorEnabled || (stats.passkeysCount || 0) > 0,
+          user.twoFactorEnabled && (stats.passkeysCount || 0) > 0
+            ? 'Biometric & TOTP active'
+            : (stats.passkeysCount || 0) > 0
+              ? 'Biometric sign-in ready'
+              : 'TOTP active',
+          'Recommended in Security'
+        ),
       ]),
     ]),
     el('div', { className: 'surface-card' }, [
@@ -956,8 +974,14 @@ function buildSecuritySection(overview, actions) {
     twoFactorSlot,
   ]);
 
+  const passkeysCard = buildPasskeysCard(overview, actions);
+
   const loginHistory = recentActivity.filter(
-    (a) => a.category === 'auth' || a.eventType.includes('login') || a.eventType.includes('2fa')
+    (a) =>
+      a.category === 'auth' ||
+      a.eventType.includes('login') ||
+      a.eventType.includes('2fa') ||
+      a.eventType.includes('passkey')
   );
 
   const historyCard = el('section', { className: 'surface-card' }, [
@@ -1006,13 +1030,259 @@ function buildSecuritySection(overview, actions) {
         el('h1', { className: 'page-title', text: 'Security Center' }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Manage credentials, two-factor protection, active sessions, and authentication logs.',
+          text: 'Manage passwords, passkeys, two-factor protection, active sessions, and authentication logs.',
         }),
       ]),
     ]),
+    passkeysCard,
     el('div', { className: 'dashboard-split' }, [passwordCard, twoFactorCard]),
     buildSessionsList(sessions, actions, true),
     historyCard,
+  ]);
+}
+
+function buildPasskeysCard(overview, actions) {
+  const passkeys = overview.passkeys || [];
+  const supported = isWebAuthnSupported();
+  const alertSlot = el('div');
+
+  const nameInput = el('input', {
+    id: 'passkey-name-input',
+    type: 'text',
+    className: 'form-input',
+    placeholder: 'e.g. MacBook Touch ID, iPhone Face ID, YubiKey 5',
+    maxlength: '60',
+    disabled: !supported,
+  });
+
+  const registerBtn = el(
+    'button',
+    {
+      type: 'submit',
+      className: 'btn btn-primary btn-sm',
+      disabled: !supported,
+    },
+    [svgIcon('fingerprint'), el('span', { text: 'Register passkey' })]
+  );
+
+  const setRegisterLoading = (loading) => {
+    registerBtn.disabled = loading || !supported;
+    clearEl(registerBtn);
+    if (loading) {
+      registerBtn.appendChild(el('span', { className: 'btn-spinner', 'aria-hidden': 'true' }));
+      registerBtn.appendChild(el('span', { text: 'Waiting for device...' }));
+    } else {
+      registerBtn.appendChild(svgIcon('fingerprint'));
+      registerBtn.appendChild(el('span', { text: 'Register passkey' }));
+    }
+  };
+
+  const addForm = el('form', { className: 'passkey-register-form', novalidate: true }, [
+    el('div', { className: 'passkey-name-field' }, [
+      el('label', { className: 'form-label', for: 'passkey-name-input', text: 'Passkey label' }),
+      nameInput,
+    ]),
+    registerBtn,
+  ]);
+
+  addForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    clearEl(alertSlot);
+    if (!supported) {
+      alertSlot.appendChild(
+        createAlertBanner('info', 'Passkeys require a modern browser on HTTPS or localhost.')
+      );
+      return;
+    }
+
+    const label = nameInput.value.trim() || 'My Passkey';
+    if (label.length > 60 || /[<>]/.test(label)) {
+      alertSlot.appendChild(
+        createAlertBanner('error', 'Passkey name must be 60 characters or fewer without angle brackets.')
+      );
+      return;
+    }
+
+    setRegisterLoading(true);
+    try {
+      const optsRes = await apiRequest('/api/user/passkeys/register/options', {
+        method: 'POST',
+        body: { name: label },
+      });
+      const attestation = await createPasskeyCredential(optsRes.options);
+      const savedRes = await apiRequest('/api/user/passkeys/register/verify', {
+        method: 'POST',
+        body: {
+          challengeToken: optsRes.challengeToken,
+          response: attestation,
+          name: label,
+        },
+      });
+      nameInput.value = '';
+      showToast(savedRes.message, 'success');
+      await actions.reloadOverview();
+    } catch (err) {
+      alertSlot.appendChild(createAlertBanner('error', err.message));
+    } finally {
+      setRegisterLoading(false);
+    }
+  });
+
+  const listNode = passkeys.length === 0
+    ? el('div', {
+        className: 'empty-state',
+        text: 'No passkeys registered yet. Add Face ID, Touch ID, Windows Hello, or a hardware key for fast biometric sign-in.',
+      })
+    : el(
+        'div',
+        { className: 'passkey-list' },
+        passkeys.map((pk) => {
+          const rowSlot = el('div', { className: 'passkey-row' });
+          const syncLabel = pk.deviceType === 'multiDevice'
+            ? pk.backedUp ? 'Synced passkey' : 'Multi-device passkey'
+            : 'Device-bound security key';
+
+          function renderDisplayRow() {
+            clearEl(rowSlot);
+            const metaText = `${syncLabel} · Added ${formatDateOnly(pk.createdAt)}${
+              pk.lastUsedAt ? ` · Last used ${formatDateTime(pk.lastUsedAt)}` : ' · Never used'
+            }`;
+
+            const renameBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                onClick: renderRenameRow,
+              },
+              [svgIcon('edit'), el('span', { text: 'Rename' })]
+            );
+
+            const removeBtn = el('button', {
+              type: 'button',
+              className: 'btn btn-danger btn-sm',
+              text: 'Remove',
+              onClick: async () => {
+                const confirmed = await confirmDialog({
+                  title: `Remove passkey "${pk.name}"?`,
+                  message: 'This device will no longer be able to sign in with this passkey. Your password and TOTP authenticator remain active.',
+                  confirmLabel: 'Remove passkey',
+                  danger: true,
+                });
+                if (!confirmed) return;
+                try {
+                  const res = await apiRequest(`/api/user/passkeys/${encodeURIComponent(pk.id)}`, {
+                    method: 'DELETE',
+                  });
+                  showToast(res.message, 'info');
+                  await actions.reloadOverview();
+                } catch (err) {
+                  showToast(err.message, 'error');
+                }
+              },
+            });
+
+            rowSlot.appendChild(
+              el('div', { className: 'passkey-info' }, [
+                el('div', { className: 'passkey-title-row' }, [
+                  svgIcon('fingerprint', 'passkey-row-icon'),
+                  el('span', { className: 'session-device', text: pk.name }),
+                ]),
+                el('div', { className: 'session-meta', text: metaText }),
+                el('div', { className: 'passkey-id-row' }, [
+                  el('span', {
+                    className: 'mono field-hint',
+                    title: pk.credentialId,
+                    text: `ID: ${pk.credentialId.slice(0, 20)}…`,
+                  }),
+                  createCopyButton(pk.credentialId, {
+                    label: `Copy credential ID for ${pk.name}`,
+                    compact: true,
+                    successMessage: 'Credential ID copied.',
+                  }),
+                ]),
+              ])
+            );
+            rowSlot.appendChild(
+              el('div', { className: 'passkey-actions' }, [renameBtn, removeBtn])
+            );
+          }
+
+          function renderRenameRow() {
+            clearEl(rowSlot);
+            const editInput = el('input', {
+              type: 'text',
+              className: 'form-input',
+              value: pk.name,
+              maxlength: '60',
+              'aria-label': 'New passkey name',
+            });
+            const saveBtn = el('button', {
+              type: 'submit',
+              className: 'btn btn-primary btn-sm',
+              text: 'Save',
+            });
+            const cancelBtn = el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              text: 'Cancel',
+              onClick: renderDisplayRow,
+            });
+            const editForm = el('form', { className: 'passkey-rename-form' }, [
+              editInput,
+              el('div', { className: 'passkey-actions' }, [cancelBtn, saveBtn]),
+            ]);
+            editForm.addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const nextName = editInput.value.trim();
+              if (!nextName) return;
+              setButtonLoading(saveBtn, true, 'Saving...', 'Save');
+              try {
+                const res = await apiRequest(`/api/user/passkeys/${encodeURIComponent(pk.id)}`, {
+                  method: 'PATCH',
+                  body: { name: nextName },
+                });
+                showToast(res.message, 'success');
+                await actions.reloadOverview();
+              } catch (err) {
+                showToast(err.message, 'error');
+              } finally {
+                setButtonLoading(saveBtn, false, 'Saving...', 'Save');
+              }
+            });
+            rowSlot.appendChild(editForm);
+            window.setTimeout(() => editInput.focus(), 10);
+          }
+
+          renderDisplayRow();
+          return rowSlot;
+        })
+      );
+
+  return el('section', { className: 'surface-card' }, [
+    el('div', { className: 'section-header' }, [
+      el('div', {}, [
+        el('h2', { className: 'section-title', text: 'Passkeys & biometric sign-in' }),
+        el('p', {
+          className: 'section-subtitle',
+          text: 'Use Face ID, Touch ID, Windows Hello, or a FIDO2 security key to sign in without typing your password.',
+        }),
+      ]),
+      buildStatusIndicator(
+        passkeys.length > 0,
+        `${passkeys.length} registered`,
+        'None registered'
+      ),
+    ]),
+    !supported
+      ? createAlertBanner(
+          'info',
+          'Passkeys are unavailable in this browser context. Open NEXUS AUTH over HTTPS or localhost in a WebAuthn-capable browser to enroll a device.'
+        )
+      : null,
+    alertSlot,
+    addForm,
+    el('div', { className: 'passkey-list-wrap' }, [listNode]),
   ]);
 }
 

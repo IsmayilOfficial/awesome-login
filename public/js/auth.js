@@ -11,6 +11,7 @@ import {
   svgIcon,
 } from './ui.js';
 import { validateEmail, validateFullName } from './validation.js';
+import { getPasskeyAssertion, isWebAuthnSupported } from './webauthn.js';
 
 function createAuthShowcase() {
   return el('aside', { className: 'auth-showcase', 'aria-label': 'Platform security overview' }, [
@@ -45,8 +46,8 @@ function createAuthShowcase() {
           el('p', { text: 'HTTP-only cookies backed by SHA-256 session digests.' }),
         ]),
         el('div', { className: 'pillar-item' }, [
-          el('h3', { text: 'TOTP Ready' }),
-          el('p', { text: 'RFC 6238 authenticator verification with recovery codes.' }),
+          el('h3', { text: 'Passkeys & TOTP' }),
+          el('p', { text: 'WebAuthn biometrics and RFC 6238 authenticator protection.' }),
         ]),
       ]),
     ]),
@@ -233,6 +234,83 @@ function buildLoginCard(state, actions) {
     });
 
     cardBody.appendChild(form);
+
+    if (isWebAuthnSupported()) {
+      const passkeyBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-block',
+        },
+        [svgIcon('fingerprint'), el('span', { text: 'Sign in with passkey' })]
+      );
+
+      const setPasskeyLoading = (loading) => {
+        passkeyBtn.disabled = loading;
+        clearEl(passkeyBtn);
+        if (loading) {
+          passkeyBtn.appendChild(el('span', { className: 'btn-spinner', 'aria-hidden': 'true' }));
+          passkeyBtn.appendChild(el('span', { text: 'Waiting for passkey...' }));
+        } else {
+          passkeyBtn.appendChild(svgIcon('fingerprint'));
+          passkeyBtn.appendChild(el('span', { text: 'Sign in with passkey' }));
+        }
+      };
+
+      passkeyBtn.addEventListener('click', async () => {
+        clearEl(alertSlot);
+        const rawEmail = emailInput.value.trim();
+        let emailToSend = undefined;
+        if (rawEmail) {
+          const emailCheck = validateEmail(rawEmail);
+          if (!emailCheck.valid) {
+            emailError.textContent = emailCheck.message;
+            emailInput.classList.add('input-error');
+            emailInput.focus();
+            return;
+          }
+          emailToSend = emailCheck.value;
+        }
+
+        setPasskeyLoading(true);
+        try {
+          const optsRes = await apiRequest('/api/auth/passkey/login/options', {
+            method: 'POST',
+            body: {
+              email: emailToSend,
+              rememberMe: rememberCheckbox.checked,
+            },
+          });
+          const assertion = await getPasskeyAssertion(optsRes.options);
+          const verifyRes = await apiRequest('/api/auth/passkey/login/verify', {
+            method: 'POST',
+            body: {
+              challengeToken: optsRes.challengeToken,
+              response: assertion,
+            },
+          });
+          actions.onAuthenticated(verifyRes.user);
+          showToast(
+            verifyRes.userVerified
+              ? `Signed in with biometric passkey "${verifyRes.passkeyName}".`
+              : `Signed in with passkey "${verifyRes.passkeyName}".`,
+            'success'
+          );
+        } catch (err) {
+          alertSlot.appendChild(createAlertBanner('error', err.message));
+        } finally {
+          setPasskeyLoading(false);
+        }
+      });
+
+      cardBody.appendChild(
+        el('div', {}, [
+          el('div', { className: 'oauth-divider', text: 'or passwordless' }),
+          passkeyBtn,
+        ])
+      );
+    }
+
     const oauthSection = renderOAuthSection(state.providers);
     if (oauthSection) cardBody.appendChild(oauthSection);
   }

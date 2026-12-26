@@ -7,6 +7,8 @@ import {
   logout,
   me,
   oauthCallback,
+  passkeyLoginOptions,
+  passkeyLoginVerify,
   register,
   resetPassword,
   startOAuth,
@@ -40,6 +42,8 @@ export function createAuthRouter({ rateLimitMax = 20 } = {}) {
   router.post('/register', verifyCsrf, authRateLimiter, register);
   router.post('/login', verifyCsrf, authRateLimiter, login);
   router.post('/2fa/verify', verifyCsrf, authRateLimiter, verifyTwoFactor);
+  router.post('/passkey/login/options', verifyCsrf, authRateLimiter, passkeyLoginOptions);
+  router.post('/passkey/login/verify', verifyCsrf, authRateLimiter, passkeyLoginVerify);
   router.post('/logout', verifyCsrf, requireAuth, logout);
   router.get('/me', requireAuth, me);
 

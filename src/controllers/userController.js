@@ -17,6 +17,13 @@ import {
   updateUserProfile,
   updateUserSettings,
 } from '../services/userService.js';
+import {
+  beginPasskeyRegistration,
+  completePasskeyRegistration,
+  deleteUserPasskey,
+  listUserPasskeys,
+  renameUserPasskey,
+} from '../services/passkeyService.js';
 import { extractClientIp } from '../utils/userAgent.js';
 
 function getAppOrigin(req) {
@@ -242,6 +249,78 @@ export async function disableTwoFactor(req, res, next) {
     res.status(200).json({
       user,
       message: 'Two-factor authentication disabled.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getPasskeys(req, res, next) {
+  try {
+    const passkeys = listUserPasskeys(req.auth.user.id);
+    res.status(200).json({ passkeys });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function startPasskeyRegistration(req, res, next) {
+  try {
+    const { name } = req.body || {};
+    const result = await beginPasskeyRegistration(req.auth.user.id, {
+      name,
+      appOrigin: getAppOrigin(req),
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function verifyPasskeyRegistration(req, res, next) {
+  try {
+    const { challengeToken, response, name } = req.body || {};
+    const passkey = await completePasskeyRegistration(req.auth.user.id, {
+      challengeToken,
+      response,
+      name,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(201).json({
+      passkey,
+      message: `Passkey "${passkey.name}" registered successfully.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function updatePasskey(req, res, next) {
+  try {
+    const { name } = req.body || {};
+    const passkey = renameUserPasskey(req.auth.user.id, req.params.id, name, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      passkey,
+      message: 'Passkey renamed.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function removePasskey(req, res, next) {
+  try {
+    const result = deleteUserPasskey(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      message: 'Passkey removed.',
     });
   } catch (err) {
     next(err);

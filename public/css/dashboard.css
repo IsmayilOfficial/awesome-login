@@ -829,3 +829,95 @@
   flex-wrap: wrap;
 }
 
+/* WebAuthn Passkeys */
+.passkey-register-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.passkey-name-field {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.passkey-list-wrap {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.passkey-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.passkey-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.passkey-row:first-child {
+  padding-top: 0;
+}
+
+.passkey-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.passkey-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.passkey-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.passkey-row-icon {
+  color: var(--accent-secondary);
+  flex-shrink: 0;
+}
+
+.passkey-id-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.passkey-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.passkey-rename-form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.passkey-rename-form .form-input {
+  flex: 1;
+  min-width: 220px;
+  min-height: 38px;
+}
+
+

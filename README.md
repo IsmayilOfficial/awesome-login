@@ -55,10 +55,10 @@ It pairs a dark glassmorphic interface with server-side session isolation, adapt
 
 | Module | Routes / Views | Capabilities |
 |---|---|---|
-| **Authentication** | `/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email` | Sign in, sign up, password recovery (non-enumerating), single-use 15m password reset tokens, email verification, optional Google & GitHub OAuth 2.0 |
-| **Dashboard Overview** | `/dashboard` | Welcome summary, 4 security/account metric cards, identity metadata with one-click Account ID copy, active session preview, recent activity preview |
+| **Authentication** | `/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email` | Sign in with password or WebAuthn passkey (Face ID, Touch ID, Windows Hello, security key), sign up, password recovery (non-enumerating), single-use 15m password reset tokens, email verification, optional Google & GitHub OAuth 2.0 |
+| **Dashboard Overview** | `/dashboard` | Welcome summary, 4 security/account metric cards (including passkey & TOTP status), identity metadata with one-click Account ID copy, active session preview, recent activity preview |
 | **Profile Management** | `/profile` | Edit display name, initiate email change with pending-verification lock until verified, resend verification link, select geometric monogram presets or upload & resize custom image avatars |
-| **Security Center** | `/security` | Password rotation, password strength tracking, real RFC 6238 TOTP 2FA with server-generated scannable QR code, copyable secret/URI, 8 backup codes with copy/download actions & remaining count, session revocation, login history |
+| **Security Center** | `/security` | WebAuthn passkey registration/rename/removal, password rotation & strength tracking, real RFC 6238 TOTP 2FA with server-generated scannable QR code, copyable secret/URI, 8 backup codes with copy/download actions & remaining count, session revocation, login history |
 | **Session Control** | `/dashboard/sessions` | Inspect parsed device/OS, IP address, sign-in time, and expiry; revoke individual sessions or sign out all other sessions |
 | **Activity Audit Log** | `/dashboard/activity` | Live search + category filter (`All events`, `Sign-ins`, `Security`, `Account`) with match counter and formula-safe CSV export |
 | **Account Settings** | `/dashboard/settings` | Persisted notification preferences, reduced-motion toggle, portable JSON account data export, and verified permanent account deletion |
@@ -80,7 +80,8 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 
 - **Runtime & Framework**: Node.js 22 + Express 5 (`src/app.js`, `server.js`)
 - **Database**: SQLite via Node's built-in `node:sqlite` (`DatabaseSync`) configured with `WAL` journal mode, `foreign_keys = ON`, and `busy_timeout = 5000`
-- **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `dashboard.js`, `api.js`, `ui.js`, `validation.js`)
+- **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `dashboard.js`, `api.js`, `ui.js`, `validation.js`, `webauthn.js`)
+- **Passkeys & WebAuthn**: `@simplewebauthn/server` for standards-compliant FIDO2 attestation/assertion verification paired with the native browser `navigator.credentials` API
 - **QR Code Generation**: Server-side `qrcode` PNG data URL rendering so TOTP secrets never leave the server to third-party services
 - **Email Delivery**: `nodemailer` SMTP transport with a safe development console fallback when SMTP variables are unset
 
@@ -106,7 +107,8 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │       ├── auth.js
 │       ├── dashboard.js
 │       ├── ui.js
-│       └── validation.js
+│       ├── validation.js
+│       └── webauthn.js
 ├── src/
 │   ├── app.js
 │   ├── config/env.js
@@ -129,6 +131,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │   │   ├── authService.js
 │   │   ├── emailService.js
 │   │   ├── oauthService.js
+│   │   ├── passkeyService.js
 │   │   └── userService.js
 │   └── utils/
 │       ├── crypto.js
@@ -138,6 +141,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │       └── validation.js
 ├── tests/
 │   ├── auth.test.js
+│   ├── passkeys.test.js
 │   └── validation.test.js
 ├── .env.example
 ├── .gitignore
@@ -169,6 +173,8 @@ Initialized automatically in `src/database/schema.js`:
 - **`password_reset_tokens`**: Single-use hashed recovery tokens with 15-minute expiration and `used_at` tracking.
 - **`email_verification_tokens`**: Single-use hashed verification tokens bound to `target_email` with 24-hour expiration.
 - **`two_factor_challenges`**: Short-lived (5-minute) single-use login challenge tokens issued between password verification and 2FA completion.
+- **`webauthn_credentials`**: Registered passkey public keys (`credential_id`, COSE `public_key`, signature `counter`, `device_type`, `backed_up`, `transports_json`, `name`, `last_used_at`).
+- **`webauthn_challenges`**: Short-lived (5-minute) single-use challenges bound to the initiating `rp_id`, `origin`, and hashed flow token.
 - **`activity_logs`**: Chronological audit events (`event_type`, `category`, `description`, `status`, `ip_address`, `user_agent`, `created_at`).
 
 ---
@@ -184,6 +190,8 @@ Initialized automatically in `src/database/schema.js`:
 | `POST` | `/api/auth/register` | No | Yes | Creates account, sends verification, sets session cookie (`201`) |
 | `POST` | `/api/auth/login` | No | Yes | Authenticates credentials; sets cookie or returns 2FA challenge (`200`) |
 | `POST` | `/api/auth/2fa/verify` | No | Yes | Verifies TOTP or backup code and issues session cookie (`200`) |
+| `POST` | `/api/auth/passkey/login/options` | No | Yes | Generates single-use WebAuthn authentication options (discoverable or email-scoped) |
+| `POST` | `/api/auth/passkey/login/verify` | No | Yes | Verifies WebAuthn assertion, checks counter, and issues session cookie (`200`) |
 | `POST` | `/api/auth/logout` | Yes | Yes | Revokes current session in SQLite and clears cookie (`200`) |
 | `GET` | `/api/auth/me` | Yes | No | Returns authenticated user profile and current session (`200`) |
 | `POST` | `/api/auth/forgot-password` | No | Yes | Dispatches recovery instructions without revealing account existence (`200`) |
@@ -196,7 +204,7 @@ Initialized automatically in `src/database/schema.js`:
 
 | Method | Endpoint | Auth | CSRF | Description |
 |---|---|---|---|---|
-| `GET` | `/api/user/overview` | Yes | No | Returns user profile, active sessions, recent activity, and summary stats |
+| `GET` | `/api/user/overview` | Yes | No | Returns user profile, active sessions, passkeys, recent activity, and summary stats |
 | `GET` | `/api/user/profile` | Yes | No | Returns authenticated user profile |
 | `PUT` | `/api/user/profile` | Yes | Yes | Updates full name, avatar preset/image, or requests verified email change |
 | `POST` | `/api/user/email/resend-verification` | Yes | Yes | Re-dispatches email verification instructions |
@@ -212,6 +220,11 @@ Initialized automatically in `src/database/schema.js`:
 | `POST` | `/api/user/2fa/setup` | Yes | Yes | Generates TOTP base32 secret, `otpauth://` URI, and server-side QR data URL |
 | `POST` | `/api/user/2fa/enable` | Yes | Yes | Verifies 6-digit TOTP code, enables 2FA, returns 8 backup codes |
 | `POST` | `/api/user/2fa/disable` | Yes | Yes | Verifies current password + TOTP code and disables 2FA |
+| `GET` | `/api/user/passkeys` | Yes | No | Lists the authenticated user's registered passkeys (public metadata only) |
+| `POST` | `/api/user/passkeys/register/options` | Yes | Yes | Generates single-use WebAuthn registration options excluding existing keys |
+| `POST` | `/api/user/passkeys/register/verify` | Yes | Yes | Verifies attestation response and persists the new passkey (`201`) |
+| `PATCH` | `/api/user/passkeys/:id` | Yes | Yes | Renames a passkey owned by the authenticated user |
+| `DELETE` | `/api/user/passkeys/:id` | Yes | Yes | Removes a passkey owned by the authenticated user |
 
 ---
 
@@ -231,6 +244,7 @@ Copy `.env.example` to `.env` and configure values as needed:
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Optional | Enables real SMTP email delivery via Nodemailer; when unset, single-use links log safely to the server console in development |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` | Optional | Enables Google OAuth 2.0 sign-in button and routes |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_CALLBACK_URL` | Optional | Enables GitHub OAuth 2.0 sign-in button and routes |
+| `WEBAUTHN_RP_NAME`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `WEBAUTHN_REQUIRE_UV` | Optional | Overrides WebAuthn relying party metadata (defaults automatically to the request host and origin) |
 
 ---
 

@@ -21,6 +21,7 @@ import {
 } from '../utils/validation.js';
 import { formatPublicUser, logActivity } from './authService.js';
 import { sendEmailVerification } from './emailService.js';
+import { listUserPasskeys } from './passkeyService.js';
 
 export function getUserOverview(userId, currentSessionId) {
   const db = getDatabase(config.dbPath);
@@ -49,6 +50,8 @@ export function getUserOverview(userId, currentSessionId) {
     )
     .all(userId);
 
+  const passkeys = listUserPasskeys(userId);
+
   return {
     user: formatPublicUser(userRow),
     sessions: sessionRows.map((s) => ({
@@ -61,6 +64,7 @@ export function getUserOverview(userId, currentSessionId) {
       lastActiveAt: s.last_active_at,
       isCurrent: s.id === currentSessionId,
     })),
+    passkeys,
     recentActivity: activityRows.map((a) => ({
       id: a.id,
       eventType: a.event_type,
@@ -74,6 +78,7 @@ export function getUserOverview(userId, currentSessionId) {
       activeSessionsCount: sessionRows.length,
       recentEventsCount: activityRows.length,
       hasPassword: Boolean(userRow.password_hash),
+      passkeysCount: passkeys.length,
       backupCodesRemaining: (() => {
         if (!userRow.two_factor_enabled || !userRow.two_factor_backup_codes) return 0;
         try {
@@ -531,11 +536,13 @@ export function exportUserAccountData(userId, currentSessionId) {
     }));
 
   const activityLogs = listUserActivity(userId, { limit: 500 });
+  const passkeys = listUserPasskeys(userId);
 
   return {
     exportedAt: new Date().toISOString(),
     platform: 'NEXUS AUTH',
     account: formatPublicUser(userRow),
+    passkeys,
     sessions,
     activityLogs,
   };
