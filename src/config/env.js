@@ -38,6 +38,8 @@ export function loadConfig() {
     resetTokenTtlMs: 15 * 60 * 1000, // 15 minutes
     emailVerifyTokenTtlMs: 24 * 60 * 60 * 1000, // 24 hours
     webauthnChallengeTtlMs: 5 * 60 * 1000, // 5 minutes
+    stepUpWindowMs: 10 * 60 * 1000, // 10 minutes
+    webhookTimeoutMs: 5000,
     webauthn: {
       rpName: (process.env.WEBAUTHN_RP_NAME || 'NEXUS AUTH').trim(),
       rpId: (process.env.WEBAUTHN_RP_ID || '').trim(),

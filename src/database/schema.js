@@ -158,5 +158,79 @@ export function initSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
     CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
+
+    CREATE TABLE IF NOT EXISTS trusted_devices (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      device_fingerprint TEXT NOT NULL,
+      device_label TEXT NOT NULL,
+      last_ip TEXT NOT NULL DEFAULT 'unknown',
+      trusted_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      UNIQUE(user_id, device_fingerprint),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices(user_id);
+
+    CREATE TABLE IF NOT EXISTS security_alerts (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      alert_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info',
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      ip_address TEXT NOT NULL DEFAULT 'unknown',
+      device_label TEXT,
+      read_at TEXT,
+      resolved_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_security_alerts_user_created ON security_alerts(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS webhooks (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      secret_prefix TEXT NOT NULL,
+      secret_encrypted TEXT NOT NULL,
+      events_json TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      last_delivery_at TEXT,
+      last_delivery_status INTEGER,
+      failure_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_webhooks_user ON webhooks(user_id);
+
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id TEXT PRIMARY KEY,
+      webhook_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status_code INTEGER,
+      success INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      duration_ms INTEGER,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (webhook_id) REFERENCES webhooks(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_hook ON webhook_deliveries(webhook_id, created_at DESC);
   `);
+
+  // Safe migration for existing SQLite databases created before step-up verification
+  const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
+  if (!sessionCols.some((c) => c.name === 'step_up_verified_at')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN step_up_verified_at TEXT');
+  }
 }
+

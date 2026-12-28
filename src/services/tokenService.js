@@ -95,13 +95,30 @@ function parseScopes(scopesJson) {
 export function formatPublicToken(row) {
   const nowMs = Date.now();
   const isRevoked = Boolean(row.revoked_at);
-  const isExpired = Boolean(row.expires_at && Date.parse(row.expires_at) <= nowMs);
+  const expiresMs = row.expires_at ? Date.parse(row.expires_at) : null;
+  const isExpired = Boolean(expiresMs !== null && expiresMs <= nowMs);
+  const daysUntilExpiry =
+    expiresMs !== null ? Math.ceil((expiresMs - nowMs) / (24 * 60 * 60 * 1000)) : null;
+
+  let expiryWarning = null;
+  if (!isRevoked) {
+    if (isExpired) {
+      expiryWarning = 'expired';
+    } else if (expiresMs === null) {
+      expiryWarning = 'never_expires';
+    } else if (daysUntilExpiry !== null && daysUntilExpiry <= 7) {
+      expiryWarning = 'expiring_soon';
+    }
+  }
+
   return {
     id: row.id,
     name: row.name,
     tokenPrefix: row.token_prefix,
     scopes: parseScopes(row.scopes_json),
     expiresAt: row.expires_at || null,
+    daysUntilExpiry,
+    expiryWarning,
     lastUsedAt: row.last_used_at || null,
     lastUsedIp: row.last_used_ip || null,
     revokedAt: row.revoked_at || null,

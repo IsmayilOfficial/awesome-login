@@ -23,3 +23,35 @@ export function constantTimeEqual(a, b) {
   }
   return crypto.timingSafeEqual(bufA, bufB);
 }
+
+function deriveEncryptionKey(secret) {
+  return crypto.createHash('sha256').update(`nexus-auth-key:${String(secret)}`).digest();
+}
+
+export function encryptSecret(plaintext, masterSecret) {
+  const key = deriveEncryptionKey(masterSecret);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+}
+
+export function decryptSecret(payload, masterSecret) {
+  const parts = String(payload || '').split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed encrypted secret payload.');
+  }
+  const key = deriveEncryptionKey(masterSecret);
+  const iv = Buffer.from(parts[0], 'base64url');
+  const tag = Buffer.from(parts[1], 'base64url');
+  const ciphertext = Buffer.from(parts[2], 'base64url');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+export function computeHmacSha256(secret, message) {
+  return crypto.createHmac('sha256', String(secret)).update(String(message), 'utf8').digest('hex');
+}
+
