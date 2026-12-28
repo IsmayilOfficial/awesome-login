@@ -11,12 +11,15 @@ const PROTECTED_ROUTES = new Set([
   '/dashboard/sessions',
   '/dashboard/activity',
   '/dashboard/tokens',
+  '/dashboard/alerts',
+  '/dashboard/webhooks',
   '/dashboard/settings',
 ]);
 
 const AUTH_ROUTES = new Set([
   '/',
   '/login',
+  '/magic-login',
   '/register',
   '/forgot-password',
   '/reset-password',
@@ -37,6 +40,7 @@ function normalizePath(pathname) {
 function updateDocumentTitle(route) {
   const titles = {
     '/login': 'Sign In — NEXUS AUTH',
+    '/magic-login': 'Passwordless Sign-In — NEXUS AUTH',
     '/register': 'Create Account — NEXUS AUTH',
     '/forgot-password': 'Recover Password — NEXUS AUTH',
     '/reset-password': 'Reset Password — NEXUS AUTH',
@@ -47,6 +51,8 @@ function updateDocumentTitle(route) {
     '/dashboard/sessions': 'Active Sessions — NEXUS AUTH',
     '/dashboard/activity': 'Activity Log — NEXUS AUTH',
     '/dashboard/tokens': 'API Tokens — NEXUS AUTH',
+    '/dashboard/alerts': 'Security Alerts — NEXUS AUTH',
+    '/dashboard/webhooks': 'Security Webhooks — NEXUS AUTH',
     '/dashboard/settings': 'Settings — NEXUS AUTH',
   };
   document.title = titles[route] || 'NEXUS AUTH — Enterprise Identity Platform';
@@ -96,9 +102,11 @@ const actions = {
     try {
       const me = await apiRequest('/api/auth/me');
       state.user = me.user;
+      state.session = me.session || null;
       return me.user;
     } catch {
       state.user = null;
+      state.session = null;
       state.overview = null;
       return null;
     }

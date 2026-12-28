@@ -225,12 +225,76 @@ export function initSchema(db) {
     );
 
     CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_hook ON webhook_deliveries(webhook_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS magic_link_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      ip_address TEXT NOT NULL DEFAULT 'unknown',
+      user_agent TEXT NOT NULL DEFAULT 'Unknown',
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_magic_link_user ON magic_link_tokens(user_id);
+    CREATE INDEX IF NOT EXISTS idx_magic_link_hash ON magic_link_tokens(token_hash);
+
+    CREATE TABLE IF NOT EXISTS api_token_usage_logs (
+      id TEXT PRIMARY KEY,
+      token_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status_code INTEGER NOT NULL,
+      ip_address TEXT NOT NULL DEFAULT 'unknown',
+      allowed INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (token_id) REFERENCES api_tokens(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_token_usage_token_created ON api_token_usage_logs(token_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_token_usage_user_created ON api_token_usage_logs(user_id, created_at DESC);
   `);
 
-  // Safe migration for existing SQLite databases created before step-up verification
+  // Safe migrations for existing SQLite databases
   const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
   if (!sessionCols.some((c) => c.name === 'step_up_verified_at')) {
     db.exec('ALTER TABLE sessions ADD COLUMN step_up_verified_at TEXT');
   }
+
+  const tokenCols = db.prepare('PRAGMA table_info(api_tokens)').all();
+  if (!tokenCols.some((c) => c.name === 'allowed_ips_json')) {
+    db.exec("ALTER TABLE api_tokens ADD COLUMN allowed_ips_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!tokenCols.some((c) => c.name === 'rate_limit_per_min')) {
+    db.exec('ALTER TABLE api_tokens ADD COLUMN rate_limit_per_min INTEGER NOT NULL DEFAULT 60');
+  }
+  if (!tokenCols.some((c) => c.name === 'request_count')) {
+    db.exec('ALTER TABLE api_tokens ADD COLUMN request_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!tokenCols.some((c) => c.name === 'last_rate_limited_at')) {
+    db.exec('ALTER TABLE api_tokens ADD COLUMN last_rate_limited_at TEXT');
+  }
+
+  const deliveryCols = db.prepare('PRAGMA table_info(webhook_deliveries)').all();
+  if (!deliveryCols.some((c) => c.name === 'attempt_number')) {
+    db.exec('ALTER TABLE webhook_deliveries ADD COLUMN attempt_number INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!deliveryCols.some((c) => c.name === 'max_attempts')) {
+    db.exec('ALTER TABLE webhook_deliveries ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3');
+  }
+  if (!deliveryCols.some((c) => c.name === 'status')) {
+    db.exec("ALTER TABLE webhook_deliveries ADD COLUMN status TEXT NOT NULL DEFAULT 'delivered'");
+  }
+  if (!deliveryCols.some((c) => c.name === 'next_retry_at')) {
+    db.exec('ALTER TABLE webhook_deliveries ADD COLUMN next_retry_at TEXT');
+  }
+  if (!deliveryCols.some((c) => c.name === 'replayed_from_id')) {
+    db.exec('ALTER TABLE webhook_deliveries ADD COLUMN replayed_from_id TEXT');
+  }
 }
+
 

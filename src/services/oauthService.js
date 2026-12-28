@@ -4,6 +4,8 @@ import { AppError } from '../middleware/errorMiddleware.js';
 import { generateId } from '../utils/crypto.js';
 import { normalizeEmail, sanitizeString } from '../utils/validation.js';
 import { createUserSession, logActivity } from './authService.js';
+import { recordLoginDeviceCheck } from './securityIntelService.js';
+import { dispatchUserWebhooks } from './webhookService.js';
 
 export function getConfiguredProviders() {
   return {
@@ -193,6 +195,13 @@ export async function completeOAuthLogin(provider, code, { ipAddress, userAgent 
       ipAddress,
       userAgent,
     });
+    recordLoginDeviceCheck(db, {
+      userId,
+      ipAddress,
+      userAgent,
+      method: `oauth_${profile.provider}`,
+      isFirstLogin: true,
+    });
   } else {
     db.prepare(
       `UPDATE users
@@ -205,6 +214,13 @@ export async function completeOAuthLogin(provider, code, { ipAddress, userAgent 
        WHERE id = ?`
     ).run(profile.provider, profile.subject, nowIso, ipAddress, nowIso, userRow.id);
 
+    const deviceCheck = recordLoginDeviceCheck(db, {
+      userId: userRow.id,
+      ipAddress,
+      userAgent,
+      method: `oauth_${profile.provider}`,
+    });
+
     logActivity(db, {
       userId: userRow.id,
       eventType: `auth.oauth_${profile.provider}_login`,
@@ -213,6 +229,13 @@ export async function completeOAuthLogin(provider, code, { ipAddress, userAgent 
       status: 'success',
       ipAddress,
       userAgent,
+    });
+
+    dispatchUserWebhooks(userRow.id, 'auth.login_success', {
+      method: `oauth_${profile.provider}`,
+      deviceLabel: deviceCheck.deviceLabel,
+      ipAddress,
+      isNewDevice: deviceCheck.isNewDevice,
     });
   }
 

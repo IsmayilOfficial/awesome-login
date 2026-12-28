@@ -22,7 +22,16 @@ import {
 import { formatPublicUser, logActivity } from './authService.js';
 import { sendEmailVerification } from './emailService.js';
 import { listUserPasskeys } from './passkeyService.js';
+import {
+  computeDeviceFingerprint,
+  computeSecurityScore,
+  countUnreadAlerts,
+  getTrustedFingerprintSet,
+  listSecurityAlerts,
+  listTrustedDevices,
+} from './securityIntelService.js';
 import { countActiveUserTokens, listUserTokens } from './tokenService.js';
+import { dispatchUserWebhooks, listUserWebhooks } from './webhookService.js';
 
 export function getUserOverview(userId, currentSessionId) {
   const db = getDatabase(config.dbPath);
@@ -52,6 +61,33 @@ export function getUserOverview(userId, currentSessionId) {
     .all(userId);
 
   const passkeys = listUserPasskeys(userId);
+  const tokens = listUserTokens(userId);
+  const trustedFingerprints = getTrustedFingerprintSet(userId);
+  const trustedDevices = listTrustedDevices(userId);
+  const alerts = listSecurityAlerts(userId, { limit: 15 });
+  const unreadAlertsCount = countUnreadAlerts(userId);
+  const webhooks = listUserWebhooks(userId);
+
+  const backupCodesRemaining = (() => {
+    if (!userRow.two_factor_enabled || !userRow.two_factor_backup_codes) return 0;
+    try {
+      const parsed = JSON.parse(userRow.two_factor_backup_codes);
+      return Array.isArray(parsed) ? parsed.length : 0;
+    } catch {
+      return 0;
+    }
+  })();
+
+  const securityScore = computeSecurityScore({
+    userRow,
+    passkeysCount: passkeys.length,
+    backupCodesRemaining,
+    tokens,
+  });
+
+  const expiringTokensCount = tokens.filter(
+    (t) => t.status === 'active' && (t.expiryWarning === 'expiring_soon' || t.expiryWarning === 'never_expires')
+  ).length;
 
   return {
     user: formatPublicUser(userRow),
@@ -64,8 +100,12 @@ export function getUserOverview(userId, currentSessionId) {
       createdAt: s.created_at,
       lastActiveAt: s.last_active_at,
       isCurrent: s.id === currentSessionId,
+      isTrustedDevice: trustedFingerprints.has(computeDeviceFingerprint(userId, s.device_label)),
     })),
     passkeys,
+    trustedDevices,
+    alerts,
+    securityScore,
     recentActivity: activityRows.map((a) => ({
       id: a.id,
       eventType: a.event_type,
@@ -81,15 +121,11 @@ export function getUserOverview(userId, currentSessionId) {
       hasPassword: Boolean(userRow.password_hash),
       passkeysCount: passkeys.length,
       activeTokensCount: countActiveUserTokens(userId),
-      backupCodesRemaining: (() => {
-        if (!userRow.two_factor_enabled || !userRow.two_factor_backup_codes) return 0;
-        try {
-          const parsed = JSON.parse(userRow.two_factor_backup_codes);
-          return Array.isArray(parsed) ? parsed.length : 0;
-        } catch {
-          return 0;
-        }
-      })(),
+      expiringTokensCount,
+      unreadAlertsCount,
+      trustedDevicesCount: trustedDevices.length,
+      webhooksCount: webhooks.length,
+      backupCodesRemaining,
     },
   };
 }
@@ -362,6 +398,11 @@ export async function changeUserPassword(
     userAgent,
   });
 
+  dispatchUserWebhooks(userId, 'security.password_changed', {
+    action: 'updated',
+    ipAddress,
+  });
+
   const updated = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId);
   return formatPublicUser(updated);
 }
@@ -378,6 +419,8 @@ export function listUserSessions(userId, currentSessionId) {
     )
     .all(userId, nowIso);
 
+  const trustedFingerprints = getTrustedFingerprintSet(userId);
+
   return rows.map((s) => ({
     id: s.id,
     deviceLabel: s.device_label,
@@ -387,6 +430,7 @@ export function listUserSessions(userId, currentSessionId) {
     createdAt: s.created_at,
     lastActiveAt: s.last_active_at,
     isCurrent: s.id === currentSessionId,
+    isTrustedDevice: trustedFingerprints.has(computeDeviceFingerprint(userId, s.device_label)),
   }));
 }
 
@@ -540,6 +584,9 @@ export function exportUserAccountData(userId, currentSessionId) {
   const activityLogs = listUserActivity(userId, { limit: 500 });
   const passkeys = listUserPasskeys(userId);
   const apiTokens = listUserTokens(userId);
+  const trustedDevices = listTrustedDevices(userId);
+  const securityAlerts = listSecurityAlerts(userId, { limit: 100 });
+  const webhooks = listUserWebhooks(userId);
 
   return {
     exportedAt: new Date().toISOString(),
@@ -547,6 +594,9 @@ export function exportUserAccountData(userId, currentSessionId) {
     account: formatPublicUser(userRow),
     passkeys,
     apiTokens,
+    trustedDevices,
+    securityAlerts,
+    webhooks,
     sessions,
     activityLogs,
   };
@@ -652,6 +702,10 @@ export function confirmTwoFactorSetup(userId, code, { ipAddress, userAgent }) {
     userAgent,
   });
 
+  dispatchUserWebhooks(userId, 'security.2fa_changed', {
+    action: 'enabled',
+  });
+
   return {
     backupCodes,
     user: formatPublicUser(db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId)),
@@ -699,5 +753,132 @@ export async function disableTwoFactorAuth(userId, { currentPassword, code, ipAd
     userAgent,
   });
 
+  dispatchUserWebhooks(userId, 'security.2fa_changed', {
+    action: 'disabled',
+  });
+
   return formatPublicUser(db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId));
+}
+
+export function regenerateBackupCodes(userId, { ipAddress, userAgent }) {
+  const db = getDatabase(config.dbPath);
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId);
+  if (!userRow) {
+    throw new AppError('User account not found.', 404);
+  }
+  if (!userRow.two_factor_enabled || !userRow.two_factor_secret) {
+    throw new AppError('Enable two-factor authentication before regenerating recovery codes.', 400);
+  }
+
+  const backupCodes = generateBackupCodes(8);
+  const hashedBackupCodes = backupCodes.map((c) => hashToken(c));
+  const nowIso = new Date().toISOString();
+
+  db.prepare('UPDATE users SET two_factor_backup_codes = ?, updated_at = ? WHERE id = ?').run(
+    JSON.stringify(hashedBackupCodes),
+    nowIso,
+    userId
+  );
+
+  logActivity(db, {
+    userId,
+    eventType: 'security.backup_codes_regenerated',
+    category: 'security',
+    description: 'Regenerated 8 single-use 2FA recovery codes',
+    status: 'success',
+    ipAddress,
+    userAgent,
+  });
+
+  dispatchUserWebhooks(userId, 'security.2fa_changed', {
+    action: 'backup_codes_regenerated',
+    backupCodesRemaining: backupCodes.length,
+  });
+
+  return {
+    backupCodes,
+    backupCodesRemaining: backupCodes.length,
+  };
+}
+
+export async function verifyStepUpIdentity(
+  userId,
+  sessionId,
+  { password, totpCode, ipAddress = 'unknown', userAgent = '' }
+) {
+  const db = getDatabase(config.dbPath);
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userId);
+  if (!userRow) {
+    throw new AppError('User account not found.', 404);
+  }
+
+  let verified = false;
+  let methodUsed = '';
+
+  if (typeof totpCode === 'string' && totpCode.trim()) {
+    if (!userRow.two_factor_enabled || !userRow.two_factor_secret) {
+      throw new AppError('Two-factor authentication is not enabled for this account.', 400);
+    }
+    if (!verifyTotpCode(userRow.two_factor_secret, totpCode.trim(), 1)) {
+      logActivity(db, {
+        userId,
+        eventType: 'security.step_up_failed',
+        category: 'security',
+        description: 'Step-up identity check failed (invalid authenticator code)',
+        status: 'error',
+        ipAddress,
+        userAgent,
+      });
+      throw new AppError('Invalid authenticator code.', 401);
+    }
+    verified = true;
+    methodUsed = 'totp';
+  } else if (typeof password === 'string' && password.length > 0) {
+    if (!userRow.password_hash) {
+      throw new AppError('This account does not have a local password configured.', 400);
+    }
+    const matches = await bcrypt.compare(password, userRow.password_hash);
+    if (!matches) {
+      logActivity(db, {
+        userId,
+        eventType: 'security.step_up_failed',
+        category: 'security',
+        description: 'Step-up identity check failed (incorrect password)',
+        status: 'error',
+        ipAddress,
+        userAgent,
+      });
+      throw new AppError('Incorrect password.', 401);
+    }
+    verified = true;
+    methodUsed = 'password';
+  }
+
+  if (!verified) {
+    throw new AppError('Provide your password or 6-digit authenticator code to verify your identity.', 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + config.stepUpWindowMs).toISOString();
+  db.prepare('UPDATE sessions SET step_up_verified_at = ? WHERE id = ? AND user_id = ?').run(
+    nowIso,
+    sessionId,
+    userId
+  );
+
+  logActivity(db, {
+    userId,
+    eventType: 'security.step_up_verified',
+    category: 'security',
+    description: `Completed step-up identity check (${methodUsed})`,
+    status: 'success',
+    ipAddress,
+    userAgent,
+  });
+
+  return {
+    verifiedAt: nowIso,
+    expiresAt,
+    method: methodUsed,
+  };
 }

@@ -4,6 +4,7 @@ import { AppError } from '../middleware/errorMiddleware.js';
 import { generateId, hashToken } from '../utils/crypto.js';
 import { parseDeviceInfo } from '../utils/userAgent.js';
 import { logActivity } from './authService.js';
+import { publishUserEvent } from './realtimeService.js';
 import { dispatchUserWebhooks } from './webhookService.js';
 
 export function computeDeviceFingerprint(userId, deviceLabel) {
@@ -57,6 +58,10 @@ export function createSecurityAlert(
       (id, user_id, alert_type, severity, title, message, ip_address, device_label, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(id, userId, alertType, severity, title, message, ipAddress, deviceLabel, nowIso);
+
+  const alertRow = db.prepare('SELECT * FROM security_alerts WHERE id = ? LIMIT 1').get(id);
+  const formattedAlert = formatSecurityAlert(alertRow);
+  publishUserEvent(userId, 'security.alert', formattedAlert);
 
   if (dispatchWebhook && (severity === 'warning' || severity === 'critical')) {
     dispatchUserWebhooks(userId, 'security.alert_created', {
@@ -252,9 +257,11 @@ export function markAlertRead(userId, alertId) {
     alertId,
     userId
   );
-  return formatSecurityAlert(
+  const alert = formatSecurityAlert(
     db.prepare('SELECT * FROM security_alerts WHERE id = ? LIMIT 1').get(alertId)
   );
+  publishUserEvent(userId, 'security.alerts_sync', { unreadCount: countUnreadAlerts(userId) });
+  return alert;
 }
 
 export function markAllAlertsRead(userId) {
@@ -263,6 +270,7 @@ export function markAllAlertsRead(userId) {
   const result = db
     .prepare('UPDATE security_alerts SET read_at = ? WHERE user_id = ? AND read_at IS NULL')
     .run(nowIso, userId);
+  publishUserEvent(userId, 'security.alerts_sync', { unreadCount: 0 });
   return { updatedCount: Number(result.changes || 0) };
 }
 
@@ -275,7 +283,199 @@ export function dismissAlert(userId, alertId) {
     throw new AppError('Security alert not found.', 404);
   }
   db.prepare('DELETE FROM security_alerts WHERE id = ? AND user_id = ?').run(alertId, userId);
+  publishUserEvent(userId, 'security.alerts_sync', { unreadCount: countUnreadAlerts(userId) });
   return { deleted: true };
+}
+
+export function getSecurityObservability(userId) {
+  const db = getDatabase(config.dbPath);
+  const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const twentyFourHoursAgoIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+  const activityRows = db
+    .prepare(
+      `SELECT event_type, status, created_at
+       FROM activity_logs
+       WHERE user_id = ? AND created_at >= ?`
+    )
+    .all(userId, sevenDaysAgoIso);
+
+  const webhookRows = db
+    .prepare(
+      `SELECT event_type, success, duration_ms, status, created_at
+       FROM webhook_deliveries
+       WHERE user_id = ? AND created_at >= ?`
+    )
+    .all(userId, sevenDaysAgoIso);
+
+  const alertRows = db
+    .prepare(
+      `SELECT alert_type, severity, created_at
+       FROM security_alerts
+       WHERE user_id = ? AND created_at >= ?`
+    )
+    .all(userId, sevenDaysAgoIso);
+
+  const tokenUsageRows = db
+    .prepare(
+      `SELECT allowed, status_code
+       FROM api_token_usage_logs
+       WHERE user_id = ? AND created_at >= ?`
+    )
+    .all(userId, twentyFourHoursAgoIso);
+
+  const deadLetterCountRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM webhook_deliveries
+       WHERE user_id = ? AND status = 'dead_letter'`
+    )
+    .get(userId);
+
+  let signIns7d = 0;
+  let failedAttempts7d = 0;
+  let passkeyLogins7d = 0;
+  let magicLinkLogins7d = 0;
+
+  for (const row of activityRows) {
+    if (row.event_type.startsWith('auth.login') && row.status === 'success') {
+      signIns7d += 1;
+      if (row.event_type.includes('passkey')) passkeyLogins7d += 1;
+      if (row.event_type.includes('magic_link')) magicLinkLogins7d += 1;
+    } else if (row.event_type === 'auth.login_failed') {
+      failedAttempts7d += 1;
+    }
+  }
+
+  const webhookDeliveries7d = webhookRows.length;
+  const webhookSuccesses7d = webhookRows.filter((w) => Boolean(w.success)).length;
+  const webhookSuccessRate =
+    webhookDeliveries7d === 0 ? 100 : Math.round((webhookSuccesses7d / webhookDeliveries7d) * 100);
+
+  const successfulDurations = webhookRows
+    .filter((w) => Boolean(w.success) && typeof w.duration_ms === 'number')
+    .map((w) => w.duration_ms);
+  const avgWebhookLatencyMs =
+    successfulDurations.length > 0
+      ? Math.round(successfulDurations.reduce((a, b) => a + b, 0) / successfulDurations.length)
+      : 0;
+
+  const tokenRequests24h = tokenUsageRows.length;
+  const blockedTokenHits24h = tokenUsageRows.filter((t) => !t.allowed).length;
+
+  const daysSeries = [];
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+    const dateStr = d.toISOString().slice(0, 10);
+    const label = dayNames[d.getDay()];
+
+    const daySignIns = activityRows.filter(
+      (r) =>
+        r.created_at.slice(0, 10) === dateStr &&
+        r.event_type.startsWith('auth.login') &&
+        r.status === 'success'
+    ).length;
+
+    const dayFails = activityRows.filter(
+      (r) => r.created_at.slice(0, 10) === dateStr && r.event_type === 'auth.login_failed'
+    ).length;
+
+    const dayHooks = webhookRows.filter((w) => w.created_at.slice(0, 10) === dateStr).length;
+    const dayHookFails = webhookRows.filter(
+      (w) => w.created_at.slice(0, 10) === dateStr && !w.success
+    ).length;
+
+    const dayAlerts = alertRows.filter((a) => a.created_at.slice(0, 10) === dateStr).length;
+
+    daysSeries.push({
+      date: dateStr,
+      label,
+      signIns: daySignIns,
+      failedAttempts: dayFails,
+      webhookDeliveries: dayHooks,
+      webhookFailures: dayHookFails,
+      alerts: dayAlerts,
+    });
+  }
+
+  const recentActivity = db
+    .prepare(
+      `SELECT id, event_type, category, description, status, ip_address, created_at
+       FROM activity_logs
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 10`
+    )
+    .all(userId)
+    .map((r) => ({
+      type: 'activity',
+      id: r.id,
+      title: r.description,
+      subtitle: `${r.event_type} (${r.ip_address})`,
+      status: r.status,
+      timestamp: r.created_at,
+    }));
+
+  const recentAlerts = db
+    .prepare(
+      `SELECT id, alert_type, severity, title, message, created_at
+       FROM security_alerts
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 10`
+    )
+    .all(userId)
+    .map((a) => ({
+      type: 'alert',
+      id: a.id,
+      title: a.title,
+      subtitle: a.message,
+      status: a.severity,
+      timestamp: a.created_at,
+    }));
+
+  const recentWebhooks = db
+    .prepare(
+      `SELECT id, event_type, status_code, success, status, error_message, created_at
+       FROM webhook_deliveries
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 10`
+    )
+    .all(userId)
+    .map((w) => ({
+      type: 'webhook',
+      id: w.id,
+      title: `Webhook delivery: ${w.event_type}`,
+      subtitle: w.success
+        ? `Delivered HTTP ${w.status_code}`
+        : w.error_message || `Failed (${w.status})`,
+      status: w.status || (w.success ? 'delivered' : 'failed'),
+      timestamp: w.created_at,
+    }));
+
+  const liveTimeline = [...recentActivity, ...recentAlerts, ...recentWebhooks]
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+    .slice(0, 15);
+
+  return {
+    metrics: {
+      signIns7d,
+      failedAttempts7d,
+      passkeyLogins7d,
+      magicLinkLogins7d,
+      webhookDeliveries7d,
+      webhookSuccessRate,
+      avgWebhookLatencyMs,
+      deadLetterCount: Number(deadLetterCountRow?.cnt || 0),
+      tokenRequests24h,
+      blockedTokenHits24h,
+    },
+    daysSeries,
+    liveTimeline,
+  };
 }
 
 export function computeSecurityScore({ userRow, passkeysCount, backupCodesRemaining, tokens }) {

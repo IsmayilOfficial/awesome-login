@@ -11,10 +11,20 @@ import {
   generateOpaqueToken,
 } from '../utils/crypto.js';
 import { logActivity } from './authService.js';
+import { publishUserEvent } from './realtimeService.js';
 
 export const WEBHOOK_SECRET_PREFIX = 'whsec_';
 const MAX_WEBHOOKS_PER_USER = 10;
 const MAX_DELIVERIES_KEPT_PER_HOOK = 50;
+
+const pendingRetryTimers = new Set();
+
+export function clearPendingWebhookRetries() {
+  for (const timer of pendingRetryTimers) {
+    clearTimeout(timer);
+  }
+  pendingRetryTimers.clear();
+}
 
 export const AVAILABLE_WEBHOOK_EVENTS = [
   {
@@ -211,15 +221,38 @@ export function formatPublicWebhook(row) {
   };
 }
 
+function tryParsePayload(jsonStr) {
+  if (!jsonStr) return null;
+  try {
+    return JSON.parse(jsonStr);
+  } catch {
+    return null;
+  }
+}
+
 export function formatDelivery(row) {
+  const maxAttempts = Number(row.max_attempts || config.webhookMaxAttempts || 3);
+  const attemptNumber = Number(row.attempt_number || 1);
+  const success = Boolean(row.success);
+  let status = row.status;
+  if (!status) {
+    status = success ? 'delivered' : attemptNumber >= maxAttempts ? 'dead_letter' : 'retrying';
+  }
+
   return {
     id: row.id,
     webhookId: row.webhook_id,
     eventType: row.event_type,
     statusCode: row.status_code ?? null,
-    success: Boolean(row.success),
+    success,
     errorMessage: row.error_message || null,
     durationMs: row.duration_ms ?? null,
+    attemptNumber,
+    maxAttempts,
+    status,
+    nextRetryAt: row.next_retry_at || null,
+    replayedFromId: row.replayed_from_id || null,
+    payload: tryParsePayload(row.payload_json),
     createdAt: row.created_at,
   };
 }
@@ -250,7 +283,7 @@ export function listUserWebhooks(userId) {
   return rows.map(formatPublicWebhook);
 }
 
-export function listWebhookDeliveries(userId, webhookId, limit = 20) {
+export function listWebhookDeliveries(userId, webhookId, { limit = 30, status = 'all' } = {}) {
   const db = getDatabase(config.dbPath);
   const hook = db
     .prepare('SELECT id FROM webhooks WHERE id = ? AND user_id = ? LIMIT 1')
@@ -258,16 +291,19 @@ export function listWebhookDeliveries(userId, webhookId, limit = 20) {
   if (!hook) {
     throw new AppError('Webhook not found.', 404);
   }
-  const safeLimit = Math.min(50, Math.max(1, Number.parseInt(limit, 10) || 20));
-  const rows = db
-    .prepare(
-      `SELECT id, webhook_id, event_type, status_code, success, error_message, duration_ms, created_at
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 30));
+  let query = `SELECT id, webhook_id, user_id, event_type, payload_json, status_code, success, error_message, duration_ms, attempt_number, max_attempts, status, next_retry_at, replayed_from_id, created_at
        FROM webhook_deliveries
-       WHERE webhook_id = ? AND user_id = ?
-       ORDER BY created_at DESC
-       LIMIT ?`
-    )
-    .all(webhookId, userId, safeLimit);
+       WHERE webhook_id = ? AND user_id = ?`;
+  const params = [webhookId, userId];
+  if (status && status !== 'all') {
+    query += ' AND status = ?';
+    params.push(status);
+  }
+  query += ' ORDER BY created_at DESC LIMIT ?';
+  params.push(safeLimit);
+
+  const rows = db.prepare(query).all(...params);
   return rows.map(formatDelivery);
 }
 
@@ -447,18 +483,24 @@ function pruneOldDeliveries(db, webhookId) {
   ).run(webhookId, webhookId, MAX_DELIVERIES_KEPT_PER_HOOK);
 }
 
-async function deliverToHook(hookRow, eventType, data) {
+async function deliverToHook(hookRow, eventType, data, {
+  deliveryId = generateId(),
+  attemptNumber = 1,
+  maxAttempts = config.webhookMaxAttempts || 3,
+  replayedFromId = null,
+  existingPayloadString = null,
+} = {}) {
   const db = getDatabase(config.dbPath);
-  const deliveryId = generateId();
   const timestamp = Math.floor(Date.now() / 1000);
   const nowIso = new Date().toISOString();
-  const payload = {
-    id: deliveryId,
-    event: eventType,
-    createdAt: nowIso,
-    data: data || {},
-  };
-  const payloadString = JSON.stringify(payload);
+  const payloadString =
+    existingPayloadString ||
+    JSON.stringify({
+      id: deliveryId,
+      event: eventType,
+      createdAt: nowIso,
+      data: data || {},
+    });
 
   let statusCode = null;
   let success = false;
@@ -504,23 +546,57 @@ async function deliverToHook(hookRow, eventType, data) {
   }
 
   const durationMs = Math.max(0, Date.now() - startedAt);
+  const willRetry = !success && attemptNumber < maxAttempts;
+  const status = success ? 'delivered' : willRetry ? 'retrying' : 'dead_letter';
 
-  db.prepare(
-    `INSERT INTO webhook_deliveries
-      (id, webhook_id, user_id, event_type, payload_json, status_code, success, error_message, duration_ms, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    deliveryId,
-    hookRow.id,
-    hookRow.user_id,
-    eventType,
-    payloadString,
-    statusCode,
-    success ? 1 : 0,
-    errorMessage,
-    durationMs,
-    nowIso
-  );
+  const retryDelays = config.webhookRetryDelaysMs || [2000, 5000];
+  const delayMs = retryDelays[attemptNumber - 1] ?? 5000;
+  const nextRetryAt = willRetry ? new Date(Date.now() + delayMs).toISOString() : null;
+
+  if (attemptNumber === 1) {
+    db.prepare(
+      `INSERT INTO webhook_deliveries
+        (id, webhook_id, user_id, event_type, payload_json, status_code, success, error_message, duration_ms, attempt_number, max_attempts, status, next_retry_at, replayed_from_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      deliveryId,
+      hookRow.id,
+      hookRow.user_id,
+      eventType,
+      payloadString,
+      statusCode,
+      success ? 1 : 0,
+      errorMessage,
+      durationMs,
+      attemptNumber,
+      maxAttempts,
+      status,
+      nextRetryAt,
+      replayedFromId,
+      nowIso
+    );
+  } else {
+    db.prepare(
+      `UPDATE webhook_deliveries
+       SET status_code = ?,
+           success = ?,
+           error_message = ?,
+           duration_ms = ?,
+           attempt_number = ?,
+           status = ?,
+           next_retry_at = ?
+       WHERE id = ?`
+    ).run(
+      statusCode,
+      success ? 1 : 0,
+      errorMessage,
+      durationMs,
+      attemptNumber,
+      status,
+      nextRetryAt,
+      deliveryId
+    );
+  }
 
   db.prepare(
     `UPDATE webhooks
@@ -533,9 +609,39 @@ async function deliverToHook(hookRow, eventType, data) {
 
   pruneOldDeliveries(db, hookRow.id);
 
-  return formatDelivery(
-    db.prepare('SELECT * FROM webhook_deliveries WHERE id = ? LIMIT 1').get(deliveryId)
-  );
+  const row = db.prepare('SELECT * FROM webhook_deliveries WHERE id = ? LIMIT 1').get(deliveryId);
+  const formatted = formatDelivery(row);
+
+  publishUserEvent(hookRow.user_id, 'webhook.delivery', formatted);
+
+  if (willRetry) {
+    const retryTimer = setTimeout(async () => {
+      pendingRetryTimers.delete(retryTimer);
+      try {
+        const freshDb = getDatabase(config.dbPath);
+        const freshHook = freshDb
+          .prepare('SELECT * FROM webhooks WHERE id = ? AND user_id = ? LIMIT 1')
+          .get(hookRow.id, hookRow.user_id);
+        if (freshHook && freshHook.active) {
+          await deliverToHook(freshHook, eventType, data, {
+            deliveryId,
+            attemptNumber: attemptNumber + 1,
+            maxAttempts,
+            replayedFromId,
+            existingPayloadString: payloadString,
+          });
+        }
+      } catch {
+        // ignore background retry failure
+      }
+    }, delayMs);
+    if (typeof retryTimer.unref === 'function') {
+      retryTimer.unref();
+    }
+    pendingRetryTimers.add(retryTimer);
+  }
+
+  return formatted;
 }
 
 export async function sendTestWebhookDelivery(userId, webhookId, { ipAddress = 'unknown', userAgent = '' }) {
@@ -565,6 +671,54 @@ export async function sendTestWebhookDelivery(userId, webhookId, { ipAddress = '
   return delivery;
 }
 
+export async function replayWebhookDelivery(
+  userId,
+  webhookId,
+  deliveryId,
+  { ipAddress = 'unknown', userAgent = '' } = {}
+) {
+  const db = getDatabase(config.dbPath);
+  const hookRow = db
+    .prepare('SELECT * FROM webhooks WHERE id = ? AND user_id = ? LIMIT 1')
+    .get(webhookId, userId);
+  if (!hookRow) {
+    throw new AppError('Webhook not found.', 404);
+  }
+
+  const deliveryRow = db
+    .prepare(
+      'SELECT * FROM webhook_deliveries WHERE id = ? AND webhook_id = ? AND user_id = ? LIMIT 1'
+    )
+    .get(deliveryId, webhookId, userId);
+  if (!deliveryRow) {
+    throw new AppError('Webhook delivery record not found.', 404);
+  }
+
+  let originalPayload = {};
+  try {
+    originalPayload = JSON.parse(deliveryRow.payload_json);
+  } catch {
+    originalPayload = { data: {} };
+  }
+
+  const replayData = originalPayload.data || {};
+  const delivery = await deliverToHook(hookRow, deliveryRow.event_type, replayData, {
+    replayedFromId: deliveryId,
+  });
+
+  logActivity(db, {
+    userId,
+    eventType: 'security.webhook_replayed',
+    category: 'security',
+    description: `Replayed webhook delivery for event "${deliveryRow.event_type}" to "${hookRow.name}"`,
+    status: delivery.success ? 'success' : 'error',
+    ipAddress,
+    userAgent,
+  });
+
+  return delivery;
+}
+
 export function dispatchUserWebhooks(userId, eventType, data) {
   try {
     const db = getDatabase(config.dbPath);
@@ -581,3 +735,4 @@ export function dispatchUserWebhooks(userId, eventType, data) {
     // Non-blocking best-effort dispatch
   }
 }
+

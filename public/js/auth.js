@@ -1,4 +1,5 @@
 import { apiRequest } from './api.js';
+import { buildMagicLoginCard } from './magicLogin.js';
 import {
   clearEl,
   createAlertBanner,
@@ -311,8 +312,98 @@ function buildLoginCard(state, actions) {
       );
     }
 
+    const magicLinkToggleBtn = el('button', {
+      type: 'button',
+      className: 'btn btn-secondary btn-block',
+      text: 'Sign in with email magic link',
+      onClick: () => {
+        clearEl(alertSlot);
+        showMagicLinkForm();
+      },
+    });
+
+    cardBody.appendChild(
+      el('div', { style: 'margin-top: 12px;' }, [magicLinkToggleBtn])
+    );
+
     const oauthSection = renderOAuthSection(state.providers);
     if (oauthSection) cardBody.appendChild(oauthSection);
+  }
+
+  function showMagicLinkForm() {
+    clearEl(cardBody);
+    clearEl(alertSlot);
+
+    const mEmailInput = el('input', {
+      id: 'magic-email',
+      type: 'email',
+      className: 'form-input',
+      placeholder: 'you@company.com',
+      autocomplete: 'email',
+      required: true,
+    });
+    const mEmailError = el('span', { className: 'field-error' });
+    const sendBtn = el('button', {
+      type: 'submit',
+      className: 'btn btn-primary btn-block',
+      text: 'Send sign-in link',
+    });
+
+    const form = el('form', { className: 'form-stack', novalidate: true }, [
+      createAlertBanner('info', 'Enter your email address to receive a secure single-use sign-in link valid for 15 minutes.'),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', for: 'magic-email', text: 'Email address' }),
+        mEmailInput,
+        mEmailError,
+      ]),
+      sendBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-ghost btn-block',
+        text: 'Back to password sign in',
+        onClick: () => {
+          clearEl(alertSlot);
+          showCredentialsForm();
+        },
+      }),
+    ]);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearEl(alertSlot);
+      mEmailError.textContent = '';
+
+      const emailCheck = validateEmail(mEmailInput.value);
+      if (!emailCheck.valid) {
+        mEmailError.textContent = emailCheck.message;
+        mEmailInput.classList.add('input-error');
+        return;
+      }
+
+      setButtonLoading(sendBtn, true, 'Sending link...', 'Send sign-in link');
+      try {
+        const result = await apiRequest('/api/auth/magic-link/request', {
+          method: 'POST',
+          body: { email: emailCheck.value },
+        });
+        alertSlot.appendChild(createAlertBanner('success', result.message));
+        if (!state.providers?.smtpConfigured) {
+          alertSlot.appendChild(
+            createAlertBanner(
+              'info',
+              'Development email mode active: no SMTP configured. Check server console logs for the magic sign-in link.'
+            )
+          );
+        }
+      } catch (err) {
+        alertSlot.appendChild(createAlertBanner('error', err.message));
+      } finally {
+        setButtonLoading(sendBtn, false, 'Sending link...', 'Send sign-in link');
+      }
+    });
+
+    cardBody.appendChild(form);
+    window.setTimeout(() => mEmailInput.focus(), 20);
   }
 
   function showTwoFactorForm() {
@@ -963,6 +1054,7 @@ export function renderAuthView(root, route, state, actions) {
   else if (route === '/forgot-password') card = buildForgotPasswordCard(state, actions);
   else if (route === '/reset-password') card = buildResetPasswordCard(actions);
   else if (route === '/verify-email') card = buildVerifyEmailCard(state, actions);
+  else if (route === '/magic-login') card = buildMagicLoginCard(actions);
   else card = buildLoginCard(state, actions);
 
   const headerActionHref = route === '/register' ? '/login' : '/register';

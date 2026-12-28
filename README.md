@@ -56,12 +56,15 @@ It pairs a dark glassmorphic interface with server-side session isolation, adapt
 | Module | Routes / Views | Capabilities |
 |---|---|---|
 | **Authentication** | `/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email` | Sign in with password or WebAuthn passkey (Face ID, Touch ID, Windows Hello, security key), sign up, password recovery (non-enumerating), single-use 15m password reset tokens, email verification, optional Google & GitHub OAuth 2.0 |
-| **Dashboard Overview** | `/dashboard` | Welcome summary, 4 security/account metric cards (including passkey & TOTP status), identity metadata with one-click Account ID copy, active session preview, recent activity preview |
+| **Dashboard Overview** | `/dashboard` | Welcome summary, 4 security/account metric cards, interactive **Security Posture Score (0–100, Grade A+–D)** & 6-point actionable checklist, unread alert bar, identity metadata with one-click copy, active sessions, recent activity |
 | **Profile Management** | `/profile` | Edit display name, initiate email change with pending-verification lock until verified, resend verification link, select geometric monogram presets or upload & resize custom image avatars |
-| **Security Center** | `/security` | WebAuthn passkey registration/rename/removal, password rotation & strength tracking, real RFC 6238 TOTP 2FA with server-generated scannable QR code, copyable secret/URI, 8 backup codes with copy/download actions & remaining count, session revocation, login history |
-| **Session Control** | `/dashboard/sessions` | Inspect parsed device/OS, IP address, sign-in time, and expiry; revoke individual sessions or sign out all other sessions |
-| **API Tokens** | `/dashboard/tokens` | Mint scoped personal Bearer tokens (`nx_pat_...`) with 6 granular permissions, selectable expiry (`7`/`30`/`90`/`365` days or never), one-time reveal with copy & `curl` snippet, `last_used_at`/`last_used_ip` tracking, instant revocation, and deletion |
-| **Command Palette** | `Ctrl+K` / `Cmd+K` (authenticated workspace) | Keyboard-accessible quick jumper to switch dashboard views, open token creation, copy account ID, export CSV/JSON, or sign out |
+| **Security Center** | `/security` | WebAuthn passkey registration/rename/removal, password rotation & strength tracking, RFC 6238 TOTP 2FA with server-generated QR code, **8 backup code regeneration** & download, **trusted devices manager**, session revocation, login history |
+| **Session & Device Control** | `/dashboard/sessions` | Inspect parsed device/OS, IP address, trust status, sign-in time, and expiry; trust unrecognized sessions (`trusted_devices`), revoke individual sessions, or sign out all other sessions |
+| **Security Alerts** | `/dashboard/alerts` | Unread badge indicators, alerts for new untrusted device logins, password resets, and depleted recovery codes; filter All/Unread, mark read, or dismiss |
+| **API Tokens & Playground** | `/dashboard/tokens` | Mint scoped personal Bearer tokens (`nx_pat_...`) with 6 granular permissions, expiry warnings (`expiring_soon` / `never_expires`), **one-click rotation**, revocation, and an in-memory **Interactive API Token Playground** |
+| **Signed Webhooks** | `/dashboard/webhooks` | Register up to 10 external webhook endpoints with AES-256-GCM encrypted `whsec_...` secrets, HMAC-SHA256 `X-Nexus-Signature` headers, SSRF protection, pause/resume, secret rotation, **Send test**, and delivery history logs |
+| **Step-Up Verification** | Automatic (`403 STEP_UP_REQUIRED`) | Sensitive security changes (password, 2FA, passkeys, tokens, webhook secrets, account deletion) prompt for fresh password or TOTP confirmation after 10 minutes |
+| **Command Palette** | `Ctrl+K` / `Cmd+K` (authenticated workspace) | Keyboard-accessible quick jumper to switch views (including Alerts & Webhooks), create tokens/webhooks, clear alerts, copy account ID, export CSV/JSON, or sign out |
 | **Activity Audit Log** | `/dashboard/activity` | Live search + category filter (`All events`, `Sign-ins`, `Security`, `Account`) with match counter and formula-safe CSV export |
 | **Account Settings** | `/dashboard/settings` | Persisted notification preferences, reduced-motion toggle, portable JSON account data export, and verified permanent account deletion |
 
@@ -82,7 +85,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 
 - **Runtime & Framework**: Node.js 22 + Express 5 (`src/app.js`, `server.js`)
 - **Database**: SQLite via Node's built-in `node:sqlite` (`DatabaseSync`) configured with `WAL` journal mode, `foreign_keys = ON`, and `busy_timeout = 5000`
-- **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `commandPalette.js`, `dashboard.js`, `api.js`, `ui.js`, `validation.js`, `webauthn.js`)
+- **Frontend**: Vanilla HTML5, modular CSS (`style.css`, `dashboard.css`, `responsive.css`), and ES Module JavaScript (`app.js`, `auth.js`, `commandPalette.js`, `dashboard.js`, `stepUp.js`, `api.js`, `ui.js`, `validation.js`, `webauthn.js`)
 - **Passkeys & WebAuthn**: `@simplewebauthn/server` for standards-compliant FIDO2 attestation/assertion verification paired with the native browser `navigator.credentials` API
 - **QR Code Generation**: Server-side `qrcode` PNG data URL rendering so TOTP secrets never leave the server to third-party services
 - **Email Delivery**: `nodemailer` SMTP transport with a safe development console fallback when SMTP variables are unset
@@ -109,6 +112,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │       ├── auth.js
 │       ├── commandPalette.js
 │       ├── dashboard.js
+│       ├── stepUp.js
 │       ├── ui.js
 │       ├── validation.js
 │       └── webauthn.js
@@ -135,8 +139,10 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 │   │   ├── emailService.js
 │   │   ├── oauthService.js
 │   │   ├── passkeyService.js
+│   │   ├── securityIntelService.js
 │   │   ├── tokenService.js
-│   │   └── userService.js
+│   │   ├── userService.js
+│   │   └── webhookService.js
 │   └── utils/
 │       ├── crypto.js
 │       ├── export.js
@@ -146,6 +152,7 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 ├── tests/
 │   ├── auth.test.js
 │   ├── passkeys.test.js
+│   ├── securityIntel.test.js
 │   ├── tokens.test.js
 │   └── validation.test.js
 ├── .env.example
@@ -166,7 +173,9 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 5. **Non-Enumerating Recovery & Single-Use Tokens**: `POST /api/auth/forgot-password` always returns a neutral confirmation message regardless of whether the email exists, never exposes reset tokens in HTTP responses, expires reset tokens after 15 minutes, invalidates prior tokens, and revokes all active sessions upon password reset.
 6. **Parameterized Queries & Safe Rendering**: All SQLite statements use `?` parameter binding, and the frontend builds dynamic content with `textContent` and DOM element builders rather than raw HTML string interpolation.
 7. **HTTP Security Headers**: Enforces `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`.
-8. **Scoped Personal API Tokens**: Bearer tokens (`nx_pat_...`) are stored exclusively as SHA-256 hashes, shown once at creation, enforce least-privilege per-route scopes, never fall back to session cookies when an `Authorization` header is invalid, and are blocked from sensitive session-only mutations (password changes, 2FA, passkeys, token management, and account deletion).
+8. **Scoped Personal API Tokens**: Bearer tokens (`nx_pat_...`) are stored exclusively as SHA-256 hashes, shown once at creation or rotation, enforce least-privilege per-route scopes, never fall back to session cookies when an `Authorization` header is invalid, and are blocked from sensitive session-only mutations.
+9. **Step-Up Re-Authentication**: Sessions track `step_up_verified_at`; after 10 minutes, high-risk mutations require fresh password or TOTP confirmation (`POST /api/user/step-up`).
+10. **Signed Webhooks with SSRF Defense**: Webhook signing secrets (`whsec_...`) are encrypted at rest with AES-256-GCM, payloads are signed with HMAC-SHA256 (`X-Nexus-Signature`), redirects are disabled, and private, loopback, link-local, and DNS-rebound internal addresses are rejected.
 
 ---
 
@@ -175,13 +184,17 @@ NEXUS AUTH implements a **Cyberpunk Luxury** visual palette built for clarity, h
 Initialized automatically in `src/database/schema.js`:
 
 - **`users`**: Account identity, normalized unique email, `pending_email`, bcrypt `password_hash`, password strength score, avatar settings, `email_verified`, TOTP `two_factor_secret` & hashed backup codes, OAuth linkage, notification preferences, lockout counters, and timestamps.
-- **`sessions`**: Active and revoked device sessions (`token_hash`, `remember_me`, `ip_address`, `user_agent`, `device_label`, `expires_at`, `last_active_at`, `revoked_at`).
+- **`sessions`**: Active and revoked device sessions (`token_hash`, `remember_me`, `ip_address`, `user_agent`, `device_label`, `step_up_verified_at`, `expires_at`, `last_active_at`, `revoked_at`).
 - **`password_reset_tokens`**: Single-use hashed recovery tokens with 15-minute expiration and `used_at` tracking.
 - **`email_verification_tokens`**: Single-use hashed verification tokens bound to `target_email` with 24-hour expiration.
 - **`two_factor_challenges`**: Short-lived (5-minute) single-use login challenge tokens issued between password verification and 2FA completion.
 - **`webauthn_credentials`**: Registered passkey public keys (`credential_id`, COSE `public_key`, signature `counter`, `device_type`, `backed_up`, `transports_json`, `name`, `last_used_at`).
 - **`webauthn_challenges`**: Short-lived (5-minute) single-use challenges bound to the initiating `rp_id`, `origin`, and hashed flow token.
 - **`api_tokens`**: Personal Bearer tokens (`name`, `token_prefix`, unique SHA-256 `token_hash`, `scopes_json`, `expires_at`, `last_used_at`, `last_used_ip`, `revoked_at`, `created_at`) cascading on user deletion.
+- **`trusted_devices`**: Recognized device fingerprints (`device_fingerprint`, `device_label`, `last_ip`, `trusted_at`, `last_seen_at`) suppressing repeat new-device login alerts.
+- **`security_alerts`**: In-app security notifications (`alert_type`, `severity`, `title`, `message`, `ip_address`, `device_label`, `read_at`, `resolved_at`, `created_at`).
+- **`webhooks`**: User-configured webhook endpoints (`name`, `url`, `secret_prefix`, AES-256-GCM `secret_encrypted`, `events_json`, `active`, `last_delivery_at`, `last_delivery_status`, `failure_count`).
+- **`webhook_deliveries`**: Delivery execution logs (`event_type`, `payload_json`, `status_code`, `success`, `error_message`, `duration_ms`, `created_at`) retained for the most recent 50 deliveries per webhook.
 - **`activity_logs`**: Chronological audit events (`event_type`, `category`, `description`, `status`, `ip_address`, `user_agent`, `created_at`).
 
 ---
@@ -216,28 +229,45 @@ Initialized automatically in `src/database/schema.js`:
 | `PUT` | `/api/user/profile` | Yes | Yes | Updates full name, avatar preset/image, or requests verified email change |
 | `POST` | `/api/user/email/resend-verification` | Yes | Yes | Re-dispatches email verification instructions |
 | `PUT` | `/api/user/settings` | Yes | Yes | Persists security notification, remember-me, and reduced-motion preferences |
-| `PUT` | `/api/user/password` | Yes | Yes | Verifies current password, updates hash, revokes other sessions |
-| `GET` | `/api/user/sessions` | Yes | No | Lists all active non-expired sessions for the user |
-| `DELETE` | `/api/user/sessions/:id` | Yes | Yes | Revokes a specific session belonging to the authenticated user |
-| `DELETE` | `/api/user/sessions` | Yes | Yes | Signs out all other active sessions except the current one |
-| `GET` | `/api/user/activity` | Yes | No | Lists audit activity filtered by `category` and optional `search` query |
-| `GET` | `/api/user/activity/export` | Yes | No | Downloads filtered activity audit log as a formula-safe CSV file |
-| `GET` | `/api/user/export` | Yes | No | Downloads portable JSON account archive (excluding password hashes & secrets) |
-| `DELETE` | `/api/user/account` | Yes | Yes | Permanently deletes account after email + password verification |
-| `POST` | `/api/user/2fa/setup` | Yes | Yes | Generates TOTP base32 secret, `otpauth://` URI, and server-side QR data URL |
-| `POST` | `/api/user/2fa/enable` | Yes | Yes | Verifies 6-digit TOTP code, enables 2FA, returns 8 backup codes |
-| `POST` | `/api/user/2fa/disable` | Yes | Yes | Verifies current password + TOTP code and disables 2FA |
+| `POST` | `/api/user/step-up` | Session only | Yes | Verifies password or 6-digit TOTP code to unlock sensitive actions for 10 minutes |
+| `PUT` | `/api/user/password` | Step-up session | Yes | Verifies current password, updates hash, revokes other sessions |
+| `GET` | `/api/user/sessions` | Yes (`sessions:read`) | No | Lists all active non-expired sessions and device trust flags |
+| `DELETE` | `/api/user/sessions/:id` | Yes (`sessions:revoke`) | Yes | Revokes a specific session belonging to the authenticated user |
+| `DELETE` | `/api/user/sessions` | Session only | Yes | Signs out all other active sessions except the current one |
+| `GET` | `/api/user/devices` | Yes (`sessions:read`) | No | Lists trusted devices registered by the authenticated user |
+| `POST` | `/api/user/devices/trust-session/:sessionId` | Session only | Yes | Marks an active session's browser/device as trusted |
+| `DELETE` | `/api/user/devices/:id` | Session only | Yes | Removes a device from the trusted list |
+| `GET` | `/api/user/alerts` | Yes (`activity:read`) | No | Lists in-app security alerts (`?unreadOnly=true` supported) |
+| `POST` | `/api/user/alerts/read-all` | Session only | Yes | Marks all security alerts as read |
+| `POST` | `/api/user/alerts/:id/read` | Session only | Yes | Marks a single security alert as read |
+| `DELETE` | `/api/user/alerts/:id` | Session only | Yes | Dismisses a security alert |
+| `GET` | `/api/user/activity` | Yes (`activity:read`) | No | Lists audit activity filtered by `category` and optional `search` query |
+| `GET` | `/api/user/activity/export` | Yes (`activity:read`) | No | Downloads filtered activity audit log as a formula-safe CSV file |
+| `GET` | `/api/user/export` | Yes (`account:export`) | No | Downloads portable JSON account archive (excluding password hashes & secrets) |
+| `DELETE` | `/api/user/account` | Step-up session | Yes | Permanently deletes account after email + password verification |
+| `POST` | `/api/user/2fa/setup` | Step-up session | Yes | Generates TOTP base32 secret, `otpauth://` URI, and server-side QR data URL |
+| `POST` | `/api/user/2fa/enable` | Step-up session | Yes | Verifies 6-digit TOTP code, enables 2FA, returns 8 backup codes |
+| `POST` | `/api/user/2fa/disable` | Step-up session | Yes | Verifies current password + TOTP code and disables 2FA |
+| `POST` | `/api/user/2fa/backup-codes/regenerate` | Step-up session | Yes | Invalidates unused backup codes and generates 8 fresh recovery codes |
 | `GET` | `/api/user/passkeys` | Yes (`passkeys:read`) | No | Lists the authenticated user's registered passkeys (public metadata only) |
-| `POST` | `/api/user/passkeys/register/options` | Session only | Yes | Generates single-use WebAuthn registration options excluding existing keys |
-| `POST` | `/api/user/passkeys/register/verify` | Session only | Yes | Verifies attestation response and persists the new passkey (`201`) |
+| `POST` | `/api/user/passkeys/register/options` | Step-up session | Yes | Generates single-use WebAuthn registration options excluding existing keys |
+| `POST` | `/api/user/passkeys/register/verify` | Step-up session | Yes | Verifies attestation response and persists the new passkey (`201`) |
 | `PATCH` | `/api/user/passkeys/:id` | Session only | Yes | Renames a passkey owned by the authenticated user |
-| `DELETE` | `/api/user/passkeys/:id` | Session only | Yes | Removes a passkey owned by the authenticated user |
-| `GET` | `/api/user/tokens` | Session only | No | Lists the user's API tokens (metadata only) and available scopes |
-| `POST` | `/api/user/tokens` | Session only | Yes | Creates a scoped personal API token and returns plaintext once (`201`) |
+| `DELETE` | `/api/user/passkeys/:id` | Step-up session | Yes | Removes a passkey owned by the authenticated user |
+| `GET` | `/api/user/tokens` | Session only | No | Lists the user's API tokens (metadata + expiry warnings) and available scopes |
+| `POST` | `/api/user/tokens` | Step-up session | Yes | Creates a scoped personal API token and returns plaintext once (`201`) |
+| `POST` | `/api/user/tokens/:id/rotate` | Step-up session | Yes | Atomically revokes an existing token and issues a replacement (`201`) |
 | `POST` | `/api/user/tokens/:id/revoke` | Session only | Yes | Immediately revokes an active API token owned by the user |
 | `DELETE` | `/api/user/tokens/:id` | Session only | Yes | Permanently deletes an API token record owned by the user |
+| `GET` | `/api/user/webhooks` | Session only | No | Lists configured webhooks and supported event types |
+| `POST` | `/api/user/webhooks` | Step-up session | Yes | Registers a signed webhook endpoint and returns `whsec_...` secret once (`201`) |
+| `PATCH` | `/api/user/webhooks/:id` | Session only | Yes | Updates webhook label, URL, subscribed events, or active state |
+| `POST` | `/api/user/webhooks/:id/rotate-secret` | Step-up session | Yes | Rotates the HMAC-SHA256 signing secret for a webhook |
+| `POST` | `/api/user/webhooks/:id/test` | Session only | Yes | Sends a signed `webhook.test` payload and logs delivery telemetry |
+| `GET` | `/api/user/webhooks/:id/deliveries` | Session only | No | Lists recent webhook delivery attempts, status codes, and timings |
+| `DELETE` | `/api/user/webhooks/:id` | Step-up session | Yes | Deletes a webhook and its delivery logs |
 
-> **Bearer Token Scopes**: `GET /api/auth/me`, `GET /api/user/overview`, and `GET /api/user/profile` accept `profile:read`; `GET /api/user/sessions` accepts `sessions:read`; `DELETE /api/user/sessions/:id` accepts `sessions:revoke`; `GET /api/user/activity` and `/export` accept `activity:read`; `GET /api/user/passkeys` accepts `passkeys:read`; `GET /api/user/export` accepts `account:export`. All other state-changing and credential endpoints require a browser session cookie and CSRF token.
+> **Bearer Token Scopes**: `GET /api/auth/me`, `GET /api/user/overview`, and `GET /api/user/profile` accept `profile:read`; `GET /api/user/sessions` and `GET /api/user/devices` accept `sessions:read`; `DELETE /api/user/sessions/:id` accepts `sessions:revoke`; `GET /api/user/activity`, `GET /api/user/activity/export`, and `GET /api/user/alerts` accept `activity:read`; `GET /api/user/passkeys` accepts `passkeys:read`; `GET /api/user/export` accepts `account:export`. All other state-changing and credential endpoints require a browser session cookie and CSRF token (plus fresh step-up verification where indicated).
 
 ---
 

@@ -5,9 +5,11 @@ import {
   loginUser,
   logoutSession,
   registerUser,
+  requestMagicLinkLogin,
   requestPasswordReset,
   resetPasswordWithToken,
   verifyEmailWithToken,
+  verifyMagicLinkLogin,
   verifyTwoFactorLogin,
 } from '../services/authService.js';
 import {
@@ -294,3 +296,51 @@ export async function oauthCallback(req, res) {
     res.redirect(`/login?oauth_error=${encodeURIComponent(message)}`);
   }
 }
+
+export async function magicLinkRequest(req, res, next) {
+  try {
+    const { email } = req.body || {};
+    const result = await requestMagicLinkLogin({
+      email,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+      appOrigin: getAppOrigin(req),
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function magicLinkVerify(req, res, next) {
+  try {
+    const { token, rememberMe } = req.body || {};
+    const result = verifyMagicLinkLogin({
+      token,
+      rememberMe: Boolean(rememberMe),
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+
+    if (result.requiresTwoFactor) {
+      return res.status(200).json({
+        requiresTwoFactor: true,
+        challengeToken: result.challengeToken,
+        message: 'Two-factor authentication code required.',
+      });
+    }
+
+    setSessionCookie(req, res, result.session);
+    const csrfToken = issueCsrfToken(req, res);
+
+    return res.status(200).json({
+      requiresTwoFactor: false,
+      user: result.user,
+      csrfToken,
+      message: 'Signed in with email magic link.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+

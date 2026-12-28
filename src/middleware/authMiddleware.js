@@ -1,7 +1,8 @@
 import { config } from '../config/env.js';
 import { getDatabase } from '../database/db.js';
 import { TOKEN_PREFIX } from '../services/tokenService.js';
-import { hashToken } from '../utils/crypto.js';
+import { generateId, hashToken } from '../utils/crypto.js';
+import { isIpAllowed } from '../utils/ipMatcher.js';
 import { extractClientIp } from '../utils/userAgent.js';
 import { getCookieOptions } from './csrfMiddleware.js';
 
@@ -60,6 +61,8 @@ export function resolveApiToken(req) {
         t.name AS token_name,
         t.token_prefix AS token_prefix,
         t.scopes_json AS token_scopes_json,
+        t.allowed_ips_json AS token_allowed_ips_json,
+        t.rate_limit_per_min AS token_rate_limit_per_min,
         t.expires_at AS token_expires_at,
         u.id AS user_id,
         u.full_name,
@@ -103,10 +106,82 @@ export function resolveApiToken(req) {
     scopes = [];
   }
 
-  db.prepare('UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?').run(
-    nowIso,
-    extractClientIp(req),
-    row.token_id
+  let allowedIps = [];
+  try {
+    const parsed = JSON.parse(row.token_allowed_ips_json || '[]');
+    if (Array.isArray(parsed)) allowedIps = parsed.filter((s) => typeof s === 'string');
+  } catch {
+    allowedIps = [];
+  }
+
+  const clientIp = extractClientIp(req);
+  if (!isIpAllowed(clientIp, allowedIps)) {
+    db.prepare(
+      `INSERT INTO api_token_usage_logs
+        (id, token_id, user_id, method, path, status_code, ip_address, allowed, created_at)
+       VALUES (?, ?, ?, ?, ?, 403, ?, 0, ?)`
+    ).run(
+      generateId(),
+      row.token_id,
+      row.user_id,
+      req.method || 'GET',
+      req.originalUrl || req.url || '/',
+      clientIp,
+      nowIso
+    );
+    return {
+      errorStatus: 403,
+      errorMessage: 'API token is not permitted from this IP address.',
+    };
+  }
+
+  const rateLimitPerMin = Number(row.token_rate_limit_per_min || 60);
+  const oneMinuteAgoIso = new Date(Date.now() - 60 * 1000).toISOString();
+  const recentHits = Number(
+    db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM api_token_usage_logs WHERE token_id = ? AND created_at > ? AND allowed = 1'
+      )
+      .get(row.token_id, oneMinuteAgoIso)?.cnt || 0
+  );
+
+  if (recentHits >= rateLimitPerMin) {
+    db.prepare('UPDATE api_tokens SET last_rate_limited_at = ? WHERE id = ?').run(nowIso, row.token_id);
+    db.prepare(
+      `INSERT INTO api_token_usage_logs
+        (id, token_id, user_id, method, path, status_code, ip_address, allowed, created_at)
+       VALUES (?, ?, ?, ?, ?, 429, ?, 0, ?)`
+    ).run(
+      generateId(),
+      row.token_id,
+      row.user_id,
+      req.method || 'GET',
+      req.originalUrl || req.url || '/',
+      clientIp,
+      nowIso
+    );
+    return {
+      errorStatus: 429,
+      errorMessage: 'API token rate limit exceeded. Try again shortly.',
+    };
+  }
+
+  db.prepare(
+    'UPDATE api_tokens SET last_used_at = ?, last_used_ip = ?, request_count = request_count + 1 WHERE id = ?'
+  ).run(nowIso, clientIp, row.token_id);
+
+  db.prepare(
+    `INSERT INTO api_token_usage_logs
+      (id, token_id, user_id, method, path, status_code, ip_address, allowed, created_at)
+     VALUES (?, ?, ?, ?, ?, 200, ?, 1, ?)`
+  ).run(
+    generateId(),
+    row.token_id,
+    row.user_id,
+    req.method || 'GET',
+    req.originalUrl || req.url || '/',
+    clientIp,
+    nowIso
   );
 
   return {
@@ -117,6 +192,8 @@ export function resolveApiToken(req) {
       name: row.token_name,
       tokenPrefix: row.token_prefix,
       scopes,
+      allowedIps,
+      rateLimitPerMin,
       expiresAt: row.token_expires_at || null,
     },
     user: mapUserRow(row),
@@ -144,6 +221,7 @@ export function resolveSession(req) {
         s.expires_at AS session_expires_at,
         s.created_at AS session_created_at,
         s.last_active_at AS session_last_active_at,
+        s.step_up_verified_at AS session_step_up_verified_at,
         u.id AS user_id,
         u.full_name,
         u.email,
@@ -183,6 +261,10 @@ export function resolveSession(req) {
     db.prepare('UPDATE sessions SET last_active_at = ? WHERE id = ?').run(nowIso, row.session_id);
   }
 
+  const stepUpMs = row.session_step_up_verified_at ? Date.parse(row.session_step_up_verified_at) : NaN;
+  const stepUpExpiresMs = Number.isFinite(stepUpMs) ? stepUpMs + config.stepUpWindowMs : 0;
+  const stepUpFresh = stepUpExpiresMs > Date.now();
+
   return {
     authMethod: 'session',
     token: null,
@@ -194,6 +276,9 @@ export function resolveSession(req) {
       expiresAt: row.session_expires_at,
       createdAt: row.session_created_at,
       lastActiveAt: nowIso,
+      stepUpVerifiedAt: row.session_step_up_verified_at || null,
+      stepUpFresh,
+      stepUpExpiresAt: stepUpFresh ? new Date(stepUpExpiresMs).toISOString() : null,
     },
     user: mapUserRow(row),
   };
@@ -207,6 +292,11 @@ export function requireAuth(req, res, next) {
     if (!tokenAuth) {
       return res.status(401).json({
         error: 'Invalid, expired, or revoked API token.',
+      });
+    }
+    if (tokenAuth.errorStatus) {
+      return res.status(tokenAuth.errorStatus).json({
+        error: tokenAuth.errorMessage,
       });
     }
     req.auth = tokenAuth;
@@ -251,4 +341,39 @@ export function requireScope(scope) {
       error: `API token is missing required scope: ${scope}`,
     });
   };
+}
+
+export function requireFreshStepUp(req, res, next) {
+  if (!req.auth || req.auth.authMethod !== 'session' || !req.auth.session) {
+    return res.status(403).json({
+      error: 'This action requires an interactive browser session.',
+    });
+  }
+  if (req.auth.session.stepUpFresh) {
+    return next();
+  }
+
+  const db = getDatabase(config.dbPath);
+  const userRow = db
+    .prepare('SELECT password_hash, two_factor_enabled FROM users WHERE id = ? LIMIT 1')
+    .get(req.auth.user.id);
+  const passkeysCount = Number(
+    db
+      .prepare('SELECT COUNT(*) AS cnt FROM webauthn_credentials WHERE user_id = ?')
+      .get(req.auth.user.id)?.cnt || 0
+  );
+
+  if (!userRow?.password_hash && !userRow?.two_factor_enabled && passkeysCount === 0) {
+    return next();
+  }
+
+  return res.status(403).json({
+    error: 'Please re-verify your identity to perform this sensitive action.',
+    code: 'STEP_UP_REQUIRED',
+    methods: {
+      password: Boolean(userRow?.password_hash),
+      totp: Boolean(userRow?.two_factor_enabled),
+      passkey: passkeysCount > 0,
+    },
+  });
 }

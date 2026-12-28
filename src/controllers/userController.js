@@ -11,15 +11,19 @@ import {
   getUserOverview,
   listUserActivity,
   listUserSessions,
+  regenerateBackupCodes,
   resendVerificationEmail,
   revokeAllOtherSessions,
   revokeUserSession,
   updateUserProfile,
   updateUserSettings,
+  verifyStepUpIdentity,
 } from '../services/userService.js';
 import {
   beginPasskeyRegistration,
+  beginPasskeyStepUp,
   completePasskeyRegistration,
+  completePasskeyStepUp,
   deleteUserPasskey,
   listUserPasskeys,
   renameUserPasskey,
@@ -28,9 +32,31 @@ import {
   AVAILABLE_TOKEN_SCOPES,
   createUserToken,
   deleteRevokedToken,
+  getTokenTelemetry,
   listUserTokens,
   revokeUserToken,
+  rotateUserToken,
+  updateUserToken,
 } from '../services/tokenService.js';
+import {
+  dismissAlert,
+  listSecurityAlerts,
+  listTrustedDevices,
+  markAlertRead,
+  markAllAlertsRead,
+  removeTrustedDevice,
+  trustSessionDevice,
+} from '../services/securityIntelService.js';
+import {
+  AVAILABLE_WEBHOOK_EVENTS,
+  createUserWebhook,
+  deleteUserWebhook,
+  listUserWebhooks,
+  listWebhookDeliveries,
+  rotateWebhookSecret,
+  sendTestWebhookDelivery,
+  updateUserWebhook,
+} from '../services/webhookService.js';
 import { extractClientIp } from '../utils/userAgent.js';
 
 function getAppOrigin(req) {
@@ -389,6 +415,302 @@ export function removeToken(req, res, next) {
     res.status(200).json({
       ...result,
       message: 'API token record deleted.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function rotateToken(req, res, next) {
+  try {
+    const result = rotateUserToken(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(201).json({
+      ...result,
+      message: `API token "${result.token.name}" rotated. Copy the new token now — the previous token has been revoked.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function patchToken(req, res, next) {
+  try {
+    const { name, allowedIps, rateLimitPerMin } = req.body || {};
+    const token = updateUserToken(
+      req.auth.user.id,
+      req.params.id,
+      { name, allowedIps, rateLimitPerMin },
+      { ipAddress: extractClientIp(req), userAgent: req.headers['user-agent'] || '' }
+    );
+    res.status(200).json({
+      token,
+      message: `API token "${token.name}" updated.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getTokenTelemetryHandler(req, res, next) {
+  try {
+    const telemetry = getTokenTelemetry(req.auth.user.id, req.params.id);
+    res.status(200).json(telemetry);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function stepUpVerify(req, res, next) {
+  try {
+    const { password, totpCode } = req.body || {};
+    const result = await verifyStepUpIdentity(req.auth.user.id, req.auth.session.id, {
+      password,
+      totpCode,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      stepUpFresh: true,
+      message: 'Identity verified for sensitive actions (valid for 10 minutes).',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function stepUpPasskeyOptions(req, res, next) {
+  try {
+    const result = await beginPasskeyStepUp(req.auth.user.id, {
+      appOrigin: getAppOrigin(req),
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function stepUpPasskeyVerify(req, res, next) {
+  try {
+    const { challengeToken, response } = req.body || {};
+    const result = await completePasskeyStepUp(req.auth.user.id, req.auth.session.id, {
+      challengeToken,
+      response,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      stepUpFresh: true,
+      message: 'Identity verified with passkey (valid for 10 minutes).',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function regenerateTwoFactorBackupCodes(req, res, next) {
+  try {
+    const result = regenerateBackupCodes(req.auth.user.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      message: 'Generated 8 fresh recovery codes. Previous unused codes are now invalid.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getTrustedDevices(req, res, next) {
+  try {
+    const devices = listTrustedDevices(req.auth.user.id);
+    res.status(200).json({ devices });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function trustSession(req, res, next) {
+  try {
+    const device = trustSessionDevice(req.auth.user.id, req.params.sessionId, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      device,
+      message: `"${device.deviceLabel}" marked as a trusted device.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function untrustDevice(req, res, next) {
+  try {
+    const result = removeTrustedDevice(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      message: 'Device removed from trusted list.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getAlerts(req, res, next) {
+  try {
+    const unreadOnly = req.query.unreadOnly === 'true';
+    const alerts = listSecurityAlerts(req.auth.user.id, { unreadOnly, limit: req.query.limit });
+    res.status(200).json({
+      alerts,
+      unreadCount: alerts.filter((a) => a.isUnread).length,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function readAlert(req, res, next) {
+  try {
+    const alert = markAlertRead(req.auth.user.id, req.params.id);
+    res.status(200).json({ alert });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function readAllAlerts(req, res, next) {
+  try {
+    const result = markAllAlertsRead(req.auth.user.id);
+    res.status(200).json({
+      ...result,
+      message: 'All security alerts marked as read.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function removeAlert(req, res, next) {
+  try {
+    const result = dismissAlert(req.auth.user.id, req.params.id);
+    res.status(200).json({
+      ...result,
+      message: 'Alert dismissed.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getWebhooks(req, res, next) {
+  try {
+    const webhooks = listUserWebhooks(req.auth.user.id);
+    res.status(200).json({
+      webhooks,
+      availableEvents: AVAILABLE_WEBHOOK_EVENTS,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function createWebhook(req, res, next) {
+  try {
+    const { name, url, events } = req.body || {};
+    const result = createUserWebhook(req.auth.user.id, {
+      name,
+      url,
+      events,
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(201).json({
+      ...result,
+      message: `Webhook "${result.webhook.name}" created. Store the signing secret securely.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function patchWebhook(req, res, next) {
+  try {
+    const { name, url, events, active } = req.body || {};
+    const webhook = updateUserWebhook(
+      req.auth.user.id,
+      req.params.id,
+      { name, url, events, active },
+      { ipAddress: extractClientIp(req), userAgent: req.headers['user-agent'] || '' }
+    );
+    res.status(200).json({
+      webhook,
+      message: `Webhook "${webhook.name}" updated.`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function rotateUserWebhookSecret(req, res, next) {
+  try {
+    const result = rotateWebhookSecret(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      message: `Signing secret rotated for "${result.webhook.name}".`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function testWebhook(req, res, next) {
+  try {
+    const delivery = await sendTestWebhookDelivery(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      delivery,
+      message: delivery.success
+        ? `Test delivery succeeded (HTTP ${delivery.statusCode}).`
+        : delivery.errorMessage || 'Test delivery failed.',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function getWebhookDeliveries(req, res, next) {
+  try {
+    const deliveries = listWebhookDeliveries(req.auth.user.id, req.params.id, req.query.limit);
+    res.status(200).json({ deliveries });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export function removeWebhook(req, res, next) {
+  try {
+    const result = deleteUserWebhook(req.auth.user.id, req.params.id, {
+      ipAddress: extractClientIp(req),
+      userAgent: req.headers['user-agent'] || '',
+    });
+    res.status(200).json({
+      ...result,
+      message: 'Webhook deleted.',
     });
   } catch (err) {
     next(err);

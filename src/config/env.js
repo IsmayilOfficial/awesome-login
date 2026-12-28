@@ -7,6 +7,17 @@ dotenv.config();
 const runtimeFallbackSessionSecret = crypto.randomBytes(32).toString('hex');
 const runtimeFallbackCsrfSecret = crypto.randomBytes(32).toString('hex');
 
+function parseRetryDelays(rawValue) {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    return [2000, 5000];
+  }
+  const parsed = rawValue
+    .split(',')
+    .map((part) => Number.parseInt(part.trim(), 10))
+    .filter((ms) => Number.isFinite(ms) && ms >= 0 && ms <= 60_000);
+  return parsed.length > 0 ? parsed : [2000, 5000];
+}
+
 export function loadConfig() {
   const port = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
   const nodeEnv = process.env.NODE_ENV || 'development';
@@ -22,6 +33,14 @@ export function loadConfig() {
     ? bcryptRoundsRaw
     : 12;
 
+  const tokenRateRaw = Number.parseInt(process.env.API_TOKEN_RATE_LIMIT_PER_MIN || '60', 10);
+  const apiTokenRateLimitPerMin =
+    Number.isFinite(tokenRateRaw) && tokenRateRaw >= 10 && tokenRateRaw <= 600
+      ? tokenRateRaw
+      : 60;
+
+  const webhookRetryDelaysMs = parseRetryDelays(process.env.WEBHOOK_RETRY_DELAYS_MS);
+
   return {
     port,
     nodeEnv,
@@ -36,10 +55,14 @@ export function loadConfig() {
     sessionTtlMs: 24 * 60 * 60 * 1000, // 24 hours
     rememberMeTtlMs: 30 * 24 * 60 * 60 * 1000, // 30 days
     resetTokenTtlMs: 15 * 60 * 1000, // 15 minutes
+    magicLinkTtlMs: 15 * 60 * 1000, // 15 minutes
     emailVerifyTokenTtlMs: 24 * 60 * 60 * 1000, // 24 hours
     webauthnChallengeTtlMs: 5 * 60 * 1000, // 5 minutes
     stepUpWindowMs: 10 * 60 * 1000, // 10 minutes
+    apiTokenRateLimitPerMin,
     webhookTimeoutMs: 5000,
+    webhookMaxAttempts: 1 + webhookRetryDelaysMs.length,
+    webhookRetryDelaysMs,
     webauthn: {
       rpName: (process.env.WEBAUTHN_RP_NAME || 'NEXUS AUTH').trim(),
       rpId: (process.env.WEBAUTHN_RP_ID || '').trim(),

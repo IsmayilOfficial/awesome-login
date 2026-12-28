@@ -1,3 +1,4 @@
+import { apiRequest } from './api.js';
 import { clearEl, copyTextToClipboard, el, showToast, svgIcon, triggerBlobDownload } from './ui.js';
 
 let activeOverlay = null;
@@ -57,10 +58,28 @@ function buildCommands(state, actions) {
       id: 'nav-tokens',
       group: 'Navigation',
       label: 'API Tokens',
-      description: 'Create and revoke scoped personal access tokens',
-      keywords: 'api key bearer pat token scopes developer',
+      description: 'Create, rotate, and test scoped personal access tokens',
+      keywords: 'api key bearer pat token scopes playground developer',
       icon: 'key',
       run: () => actions.navigate('/dashboard/tokens'),
+    },
+    {
+      id: 'nav-alerts',
+      group: 'Navigation',
+      label: 'Security Alerts',
+      description: 'Review new device logins and low recovery code warnings',
+      keywords: 'alerts notifications login device warning security',
+      icon: 'bell',
+      run: () => actions.navigate('/dashboard/alerts'),
+    },
+    {
+      id: 'nav-webhooks',
+      group: 'Navigation',
+      label: 'Webhooks',
+      description: 'Manage signed security webhook endpoints and test deliveries',
+      keywords: 'webhooks hmac events signature developer deliveries',
+      icon: 'webhook',
+      run: () => actions.navigate('/dashboard/webhooks'),
     },
     {
       id: 'nav-settings',
@@ -79,6 +98,32 @@ function buildCommands(state, actions) {
       keywords: 'new api key generate pat',
       icon: 'plus',
       run: () => actions.navigate('/dashboard/tokens?create=1'),
+    },
+    {
+      id: 'act-new-webhook',
+      group: 'Quick Actions',
+      label: 'Add security webhook',
+      description: 'Configure an HMAC-SHA256 signed event endpoint',
+      keywords: 'new webhook endpoint hmac sign',
+      icon: 'plus',
+      run: () => actions.navigate('/dashboard/webhooks?create=1'),
+    },
+    {
+      id: 'act-mark-alerts-read',
+      group: 'Quick Actions',
+      label: 'Mark all alerts as read',
+      description: 'Clear unread security alert counters',
+      keywords: 'alerts read clear notifications',
+      icon: 'check',
+      run: async () => {
+        try {
+          await apiRequest('/api/user/alerts/read-all', { method: 'POST' });
+          showToast('All security alerts marked as read.', 'success');
+          await actions.reloadOverview();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
     },
     {
       id: 'act-copy-id',

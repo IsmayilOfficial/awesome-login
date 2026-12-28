@@ -12,7 +12,10 @@ import {
   validateFullName,
   validatePassword,
 } from '../utils/validation.js';
-import { sendEmailVerification, sendPasswordResetEmail } from './emailService.js';
+import { sendEmailVerification, sendMagicLinkEmail, sendPasswordResetEmail } from './emailService.js';
+import { publishUserEvent } from './realtimeService.js';
+import { createSecurityAlert, recordLoginDeviceCheck } from './securityIntelService.js';
+import { dispatchUserWebhooks } from './webhookService.js';
 
 const DUMMY_BCRYPT_HASH = '$2b$10$CwTycUXWue0Thq9StjUM0uJ8dP4f7Y7x2z6B5Q3J4s3W7e8L6W8K.';
 const MAX_FAILED_ATTEMPTS = 5;
@@ -31,12 +34,14 @@ export function logActivity(
     metadata = null,
   }
 ) {
+  const id = generateId();
+  const createdAt = new Date().toISOString();
   db.prepare(
     `INSERT INTO activity_logs
       (id, user_id, event_type, category, description, status, ip_address, user_agent, metadata_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
-    generateId(),
+    id,
     userId,
     eventType,
     category,
@@ -45,8 +50,18 @@ export function logActivity(
     ipAddress,
     userAgent,
     metadata ? JSON.stringify(metadata) : null,
-    new Date().toISOString()
+    createdAt
   );
+
+  publishUserEvent(userId, 'security.timeline', {
+    id,
+    eventType,
+    category,
+    description,
+    status,
+    ipAddress,
+    createdAt,
+  });
 }
 
 export function formatPublicUser(row) {
@@ -89,8 +104,8 @@ export function createUserSession(db, { userId, rememberMe = false, ipAddress = 
 
   db.prepare(
     `INSERT INTO sessions
-      (id, user_id, token_hash, remember_me, ip_address, user_agent, device_label, expires_at, created_at, last_active_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, user_id, token_hash, remember_me, ip_address, user_agent, device_label, expires_at, created_at, last_active_at, step_up_verified_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     sessionId,
     userId,
@@ -100,6 +115,7 @@ export function createUserSession(db, { userId, rememberMe = false, ipAddress = 
     cleanUa,
     deviceLabel,
     expiresAt,
+    createdAt,
     createdAt,
     createdAt
   );
@@ -181,6 +197,14 @@ export async function registerUser({ fullName, email, password, acceptTerms, ipA
     rememberMe: false,
     ipAddress,
     userAgent,
+  });
+
+  recordLoginDeviceCheck(db, {
+    userId,
+    ipAddress,
+    userAgent,
+    method: 'registration',
+    isFirstLogin: true,
   });
 
   logActivity(db, {
@@ -289,15 +313,28 @@ export async function loginUser({ email, password, rememberMe = false, ipAddress
     userAgent,
   });
 
-  const { deviceLabel } = parseDeviceInfo(userAgent);
+  const deviceCheck = recordLoginDeviceCheck(db, {
+    userId: userRow.id,
+    ipAddress,
+    userAgent,
+    method: 'password',
+  });
+
   logActivity(db, {
     userId: userRow.id,
     eventType: 'auth.login_success',
     category: 'auth',
-    description: `Signed in from ${deviceLabel}`,
+    description: `Signed in from ${deviceCheck.deviceLabel}`,
     status: 'success',
     ipAddress,
     userAgent,
+  });
+
+  dispatchUserWebhooks(userRow.id, 'auth.login_success', {
+    method: 'password',
+    deviceLabel: deviceCheck.deviceLabel,
+    ipAddress,
+    isNewDevice: deviceCheck.isNewDevice,
   });
 
   const refreshed = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userRow.id);
@@ -352,6 +389,16 @@ export function verifyTwoFactorLogin({ challengeToken, code, ipAddress, userAgen
         nowIso,
         userRow.id
       );
+      if (storedHashes.length <= 2) {
+        createSecurityAlert(db, {
+          userId: userRow.id,
+          alertType: 'security.low_backup_codes',
+          severity: storedHashes.length === 0 ? 'critical' : 'warning',
+          title: 'Running low on 2FA recovery codes',
+          message: `You have ${storedHashes.length} backup recovery code(s) remaining. Regenerate a fresh set in Security Center.`,
+          ipAddress,
+        });
+      }
     }
   }
 
@@ -383,17 +430,30 @@ export function verifyTwoFactorLogin({ challengeToken, code, ipAddress, userAgen
     userAgent,
   });
 
-  const { deviceLabel } = parseDeviceInfo(userAgent);
+  const deviceCheck = recordLoginDeviceCheck(db, {
+    userId: userRow.id,
+    ipAddress,
+    userAgent,
+    method: usedBackupCode ? '2fa_backup_code' : '2fa_totp',
+  });
+
   logActivity(db, {
     userId: userRow.id,
     eventType: 'auth.login_2fa_success',
     category: 'auth',
     description: usedBackupCode
-      ? `Signed in with backup recovery code from ${deviceLabel}`
-      : `Signed in with 2FA from ${deviceLabel}`,
+      ? `Signed in with backup recovery code from ${deviceCheck.deviceLabel}`
+      : `Signed in with 2FA from ${deviceCheck.deviceLabel}`,
     status: 'success',
     ipAddress,
     userAgent,
+  });
+
+  dispatchUserWebhooks(userRow.id, 'auth.login_success', {
+    method: usedBackupCode ? '2fa_backup_code' : '2fa_totp',
+    deviceLabel: deviceCheck.deviceLabel,
+    ipAddress,
+    isNewDevice: deviceCheck.isNewDevice,
   });
 
   const refreshed = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userRow.id);
@@ -533,6 +593,20 @@ export async function resetPasswordWithToken({ token, newPassword, ipAddress, us
     userAgent,
   });
 
+  createSecurityAlert(db, {
+    userId: tokenRow.user_id,
+    alertType: 'security.password_reset',
+    severity: 'warning',
+    title: 'Account password was reset',
+    message: 'Your password was changed via a recovery link and all prior sessions were terminated.',
+    ipAddress,
+  });
+
+  dispatchUserWebhooks(tokenRow.user_id, 'security.password_changed', {
+    action: 'reset',
+    ipAddress,
+  });
+
   return {
     message: 'Your password has been reset successfully. All existing sessions were signed out.',
   };
@@ -589,3 +663,176 @@ export function verifyEmailWithToken({ token, ipAddress, userAgent }) {
     message: 'Email address verified successfully.',
   };
 }
+
+export async function requestMagicLinkLogin({ email, ipAddress = 'unknown', userAgent = '', appOrigin }) {
+  const normalizedEmail = normalizeEmail(email);
+  if (!isValidEmail(normalizedEmail)) {
+    throw new AppError('Please enter a valid email address.', 400);
+  }
+
+  const db = getDatabase(config.dbPath);
+  const userRow = db
+    .prepare('SELECT id, full_name, email, account_status FROM users WHERE email = ? LIMIT 1')
+    .get(normalizedEmail);
+
+  if (userRow && userRow.account_status === 'active') {
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE magic_link_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(
+      nowIso,
+      userRow.id
+    );
+
+    const rawToken = generateOpaqueToken(32);
+    const expiresAt = new Date(Date.now() + config.magicLinkTtlMs).toISOString();
+    db.prepare(
+      `INSERT INTO magic_link_tokens
+        (id, user_id, token_hash, ip_address, user_agent, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(generateId(), userRow.id, hashToken(rawToken), ipAddress, userAgent || 'Unknown', expiresAt, nowIso);
+
+    const baseOrigin = appOrigin || config.appUrl;
+    const magicUrl = `${baseOrigin}/magic-login?token=${encodeURIComponent(rawToken)}`;
+
+    await sendMagicLinkEmail({
+      to: userRow.email,
+      fullName: userRow.full_name,
+      magicUrl,
+    });
+
+    logActivity(db, {
+      userId: userRow.id,
+      eventType: 'auth.magic_link_requested',
+      category: 'auth',
+      description: 'Requested passwordless email magic sign-in link',
+      status: 'info',
+      ipAddress,
+      userAgent,
+    });
+  }
+
+  return {
+    message: 'If an account matches that email address, a single-use sign-in link has been dispatched.',
+    deliveryMode: config.smtp.isConfigured ? 'smtp' : 'development',
+  };
+}
+
+export function verifyMagicLinkLogin({ token, rememberMe = false, ipAddress = 'unknown', userAgent = '' }) {
+  if (typeof token !== 'string' || token.trim().length < 16) {
+    throw new AppError('Invalid magic sign-in link token.', 400);
+  }
+
+  const db = getDatabase(config.dbPath);
+  const nowIso = new Date().toISOString();
+  const tokenRow = db
+    .prepare('SELECT * FROM magic_link_tokens WHERE token_hash = ? LIMIT 1')
+    .get(hashToken(token.trim()));
+
+  if (!tokenRow) {
+    throw new AppError('Invalid or unrecognized magic sign-in link.', 401);
+  }
+  if (tokenRow.used_at) {
+    throw new AppError('This magic sign-in link has already been used. Request a fresh link.', 401);
+  }
+  if (Date.parse(tokenRow.expires_at) <= Date.now()) {
+    throw new AppError('This magic sign-in link has expired. Please request a new one.', 401);
+  }
+
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(tokenRow.user_id);
+  if (!userRow || userRow.account_status !== 'active') {
+    throw new AppError('Account is unavailable for sign-in.', 401);
+  }
+
+  if (userRow.locked_until) {
+    const lockedUntilMs = Date.parse(userRow.locked_until);
+    if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+      const minutesLeft = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 60_000));
+      throw new AppError(
+        `Account temporarily locked due to repeated failed attempts. Try again in ${minutesLeft} minute(s).`,
+        423
+      );
+    }
+  }
+
+  const consumeRes = db
+    .prepare('UPDATE magic_link_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL')
+    .run(nowIso, tokenRow.id);
+  if (!consumeRes.changes) {
+    throw new AppError('This magic sign-in link has already been used.', 401);
+  }
+
+  db.prepare(
+    `UPDATE users
+     SET email_verified = 1,
+         failed_login_attempts = 0,
+         locked_until = NULL,
+         updated_at = ?
+     WHERE id = ?`
+  ).run(nowIso, userRow.id);
+
+  if (userRow.two_factor_enabled && userRow.two_factor_secret) {
+    const challengeToken = generateOpaqueToken(32);
+    const challengeExpires = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    db.prepare(
+      `INSERT INTO two_factor_challenges (id, user_id, token_hash, remember_me, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(generateId(), userRow.id, hashToken(challengeToken), rememberMe ? 1 : 0, challengeExpires, nowIso);
+
+    logActivity(db, {
+      userId: userRow.id,
+      eventType: 'auth.magic_link_2fa_required',
+      category: 'auth',
+      description: 'Magic link verified; awaiting 2FA authenticator check',
+      status: 'info',
+      ipAddress,
+      userAgent,
+    });
+
+    return {
+      requiresTwoFactor: true,
+      challengeToken,
+    };
+  }
+
+  db.prepare(
+    'UPDATE users SET last_login_at = ?, last_login_ip = ?, updated_at = ? WHERE id = ?'
+  ).run(nowIso, ipAddress, nowIso, userRow.id);
+
+  const session = createUserSession(db, {
+    userId: userRow.id,
+    rememberMe: Boolean(rememberMe),
+    ipAddress,
+    userAgent,
+  });
+
+  const deviceCheck = recordLoginDeviceCheck(db, {
+    userId: userRow.id,
+    ipAddress,
+    userAgent,
+    method: 'magic_link',
+  });
+
+  logActivity(db, {
+    userId: userRow.id,
+    eventType: 'auth.login_magic_link_success',
+    category: 'auth',
+    description: `Signed in via email magic link from ${deviceCheck.deviceLabel}`,
+    status: 'success',
+    ipAddress,
+    userAgent,
+  });
+
+  dispatchUserWebhooks(userRow.id, 'auth.login_success', {
+    method: 'magic_link',
+    deviceLabel: deviceCheck.deviceLabel,
+    ipAddress,
+    isNewDevice: deviceCheck.isNewDevice,
+  });
+
+  const refreshed = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userRow.id);
+  return {
+    requiresTwoFactor: false,
+    user: formatPublicUser(refreshed),
+    session,
+  };
+}
+

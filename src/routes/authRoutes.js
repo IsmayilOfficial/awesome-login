@@ -5,6 +5,8 @@ import {
   getProviders,
   login,
   logout,
+  magicLinkRequest,
+  magicLinkVerify,
   me,
   oauthCallback,
   passkeyLoginOptions,
@@ -50,6 +52,8 @@ export function createAuthRouter({ rateLimitMax = 20 } = {}) {
   router.post('/forgot-password', verifyCsrf, recoveryRateLimiter, forgotPassword);
   router.post('/reset-password', verifyCsrf, recoveryRateLimiter, resetPassword);
   router.post('/verify-email', verifyCsrf, recoveryRateLimiter, verifyEmail);
+  router.post('/magic-link/request', verifyCsrf, recoveryRateLimiter, magicLinkRequest);
+  router.post('/magic-link/verify', verifyCsrf, authRateLimiter, magicLinkVerify);
 
   router.get('/oauth/:provider', startOAuth);
   router.get('/oauth/:provider/callback', oauthCallback);

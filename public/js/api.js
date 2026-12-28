@@ -1,3 +1,5 @@
+import { promptStepUpVerification } from './stepUp.js';
+
 let csrfTokenCache = '';
 
 function readCsrfCookie() {
@@ -21,7 +23,7 @@ export async function ensureCsrfToken() {
   return csrfTokenCache;
 }
 
-export async function apiRequest(path, { method = 'GET', body } = {}) {
+export async function apiRequest(path, { method = 'GET', body, skipStepUpRetry = false } = {}) {
   const upperMethod = method.toUpperCase();
   const headers = {
     Accept: 'application/json',
@@ -56,6 +58,28 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
   }
 
   if (!response.ok) {
+    if (
+      response.status === 403 &&
+      data?.code === 'STEP_UP_REQUIRED' &&
+      !skipStepUpRetry &&
+      path !== '/api/user/step-up'
+    ) {
+      const verified = await promptStepUpVerification(data.methods || {}, (payload) =>
+        apiRequest('/api/user/step-up', {
+          method: 'POST',
+          body: payload,
+          skipStepUpRetry: true,
+        })
+      );
+      if (verified) {
+        return apiRequest(path, { method, body, skipStepUpRetry: true });
+      }
+      const canceledErr = new Error('Identity confirmation was canceled.');
+      canceledErr.status = 403;
+      canceledErr.data = data;
+      throw canceledErr;
+    }
+
     const err = new Error(data.error || `Request failed with status ${response.status}`);
     err.status = response.status;
     err.data = data;

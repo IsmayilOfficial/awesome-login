@@ -76,3 +76,32 @@ export async function sendEmailVerification({ to, fullName, verifyUrl }) {
 
   return { delivered: true, mode: 'smtp' };
 }
+
+export async function sendMagicLinkEmail({ to, fullName, magicUrl }) {
+  const transporter = getTransporter();
+  if (!transporter) {
+    if (!config.isProd) {
+      console.info(
+        `[NEXUS AUTH][DEV EMAIL WORKFLOW] Passwordless magic link requested for ${to}. Single-use sign-in URL (valid 15m): ${magicUrl}`
+      );
+    }
+    return { delivered: false, mode: 'development-console' };
+  }
+
+  await transporter.sendMail({
+    from: config.smtp.from,
+    to,
+    subject: 'NEXUS AUTH — Your Single-Use Sign-In Link',
+    text: [
+      `Hello ${fullName},`,
+      '',
+      'Use this single-use magic link within 15 minutes to sign in to NEXUS AUTH:',
+      magicUrl,
+      '',
+      'If you did not request this link, you can safely ignore this message.',
+    ].join('\n'),
+  });
+
+  return { delivered: true, mode: 'smtp' };
+}
+

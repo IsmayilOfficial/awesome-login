@@ -11,6 +11,8 @@ import { generateId, generateOpaqueToken, hashToken } from '../utils/crypto.js';
 import { parseDeviceInfo } from '../utils/userAgent.js';
 import { isValidEmail, normalizeEmail } from '../utils/validation.js';
 import { createUserSession, formatPublicUser, logActivity } from './authService.js';
+import { recordLoginDeviceCheck } from './securityIntelService.js';
+import { dispatchUserWebhooks } from './webhookService.js';
 
 const MAX_PASSKEYS_PER_USER = 20;
 const ALLOWED_TRANSPORTS = new Set([
@@ -293,7 +295,13 @@ export async function completePasskeyRegistration(
     )
     .get(passkeyId);
 
-  return formatPublicPasskey(saved);
+  const formatted = formatPublicPasskey(saved);
+  dispatchUserWebhooks(userId, 'security.passkey_changed', {
+    action: 'registered',
+    passkeyId: formatted.id,
+    name: formatted.name,
+  });
+  return formatted;
 }
 
 export async function beginPasskeyAuthentication({ email, rememberMe = false, appOrigin }) {
@@ -485,17 +493,31 @@ export async function completePasskeyAuthentication({
     userAgent,
   });
 
-  const { deviceLabel } = parseDeviceInfo(userAgent);
+  const deviceCheck = recordLoginDeviceCheck(db, {
+    userId: userRow.id,
+    ipAddress,
+    userAgent,
+    method: 'passkey',
+  });
+
   logActivity(db, {
     userId: userRow.id,
     eventType: 'auth.login_passkey_success',
     category: 'auth',
     description: userVerified
-      ? `Signed in with biometric passkey "${credRow.name}" from ${deviceLabel}`
-      : `Signed in with passkey "${credRow.name}" from ${deviceLabel}`,
+      ? `Signed in with biometric passkey "${credRow.name}" from ${deviceCheck.deviceLabel}`
+      : `Signed in with passkey "${credRow.name}" from ${deviceCheck.deviceLabel}`,
     status: 'success',
     ipAddress,
     userAgent,
+  });
+
+  dispatchUserWebhooks(userRow.id, 'auth.login_success', {
+    method: 'passkey',
+    passkeyName: credRow.name,
+    deviceLabel: deviceCheck.deviceLabel,
+    ipAddress,
+    isNewDevice: deviceCheck.isNewDevice,
   });
 
   const refreshed = db.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').get(userRow.id);
@@ -577,5 +599,166 @@ export function deleteUserPasskey(userId, passkeyId, { ipAddress, userAgent }) {
     userAgent,
   });
 
+  dispatchUserWebhooks(userId, 'security.passkey_changed', {
+    action: 'removed',
+    passkeyId,
+    name: existing.name,
+  });
+
   return { deleted: true };
 }
+
+export async function beginPasskeyStepUp(userId, { appOrigin }) {
+  const db = getDatabase(config.dbPath);
+  pruneStaleChallenges(db);
+
+  const creds = db
+    .prepare('SELECT credential_id, transports_json FROM webauthn_credentials WHERE user_id = ?')
+    .all(userId);
+
+  if (creds.length === 0) {
+    throw new AppError('No passkeys are registered on this account.', 400);
+  }
+
+  const rp = resolveRelyingParty(appOrigin);
+  const options = await generateAuthenticationOptions({
+    rpID: rp.rpID,
+    timeout: 60_000,
+    allowCredentials: creds.map((cred) => ({
+      id: cred.credential_id,
+      transports: parseTransports(cred.transports_json),
+    })),
+    userVerification: config.webauthn.requireUserVerification ? 'required' : 'preferred',
+  });
+
+  const challengeToken = generateOpaqueToken(32);
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + config.webauthnChallengeTtlMs).toISOString();
+
+  db.prepare(
+    `INSERT INTO webauthn_challenges
+      (id, flow_token_hash, user_id, challenge, type, rp_id, origin, remember_me, expires_at, created_at)
+     VALUES (?, ?, ?, ?, 'step_up', ?, ?, 0, ?, ?)`
+  ).run(
+    generateId(),
+    hashToken(challengeToken),
+    userId,
+    options.challenge,
+    rp.rpID,
+    rp.origin,
+    expiresAt,
+    nowIso
+  );
+
+  return {
+    options,
+    challengeToken,
+  };
+}
+
+export async function completePasskeyStepUp(
+  userId,
+  sessionId,
+  { challengeToken, response, ipAddress = 'unknown', userAgent = '' }
+) {
+  if (typeof challengeToken !== 'string' || challengeToken.length < 16) {
+    throw new AppError('Passkey step-up challenge token is missing.', 400);
+  }
+  if (!response || typeof response !== 'object' || typeof response.id !== 'string') {
+    throw new AppError('Invalid passkey assertion payload.', 400);
+  }
+
+  const db = getDatabase(config.dbPath);
+  const nowIso = new Date().toISOString();
+  const challenge = db
+    .prepare(
+      `SELECT * FROM webauthn_challenges
+       WHERE flow_token_hash = ? AND user_id = ? AND type = 'step_up'
+         AND used_at IS NULL AND expires_at > ?
+       LIMIT 1`
+    )
+    .get(hashToken(challengeToken), userId, nowIso);
+
+  if (!challenge) {
+    throw new AppError('Passkey verification session expired. Please try again.', 401);
+  }
+
+  db.prepare('UPDATE webauthn_challenges SET used_at = ? WHERE id = ?').run(nowIso, challenge.id);
+
+  const credRow = db
+    .prepare('SELECT * FROM webauthn_credentials WHERE credential_id = ? AND user_id = ? LIMIT 1')
+    .get(response.id, userId);
+
+  if (!credRow) {
+    throw new AppError('Passkey does not match this account.', 401);
+  }
+
+  let verification;
+  try {
+    verification = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: challenge.origin,
+      expectedRPID: challenge.rp_id,
+      credential: {
+        id: credRow.credential_id,
+        publicKey: new Uint8Array(Buffer.from(credRow.public_key, 'base64url')),
+        counter: Number(credRow.counter || 0),
+        transports: parseTransports(credRow.transports_json),
+      },
+      requireUserVerification: config.webauthn.requireUserVerification,
+    });
+  } catch {
+    logActivity(db, {
+      userId,
+      eventType: 'security.step_up_failed',
+      category: 'security',
+      description: `Step-up identity check failed (passkey "${credRow.name}")`,
+      status: 'error',
+      ipAddress,
+      userAgent,
+    });
+    throw new AppError('Passkey verification failed.', 401);
+  }
+
+  if (!verification.verified || !verification.authenticationInfo) {
+    throw new AppError('Passkey verification failed.', 401);
+  }
+
+  const { newCounter, userVerified, credentialBackedUp } = verification.authenticationInfo;
+  const previousCounter = Number(credRow.counter || 0);
+  if (previousCounter > 0 && newCounter <= previousCounter) {
+    throw new AppError('Passkey security check failed. Please remove and re-register this key.', 401);
+  }
+
+  db.prepare(
+    'UPDATE webauthn_credentials SET counter = ?, backed_up = ?, last_used_at = ? WHERE id = ?'
+  ).run(Number(newCounter || 0), credentialBackedUp ? 1 : credRow.backed_up, nowIso, credRow.id);
+
+  const expiresAt = new Date(Date.now() + config.stepUpWindowMs).toISOString();
+  db.prepare('UPDATE sessions SET step_up_verified_at = ? WHERE id = ? AND user_id = ?').run(
+    nowIso,
+    sessionId,
+    userId
+  );
+
+  logActivity(db, {
+    userId,
+    eventType: 'security.step_up_verified',
+    category: 'security',
+    description: userVerified
+      ? `Completed biometric passkey step-up check ("${credRow.name}")`
+      : `Completed passkey step-up check ("${credRow.name}")`,
+    status: 'success',
+    ipAddress,
+    userAgent,
+  });
+
+  return {
+    verifiedAt: nowIso,
+    expiresAt,
+    method: 'passkey',
+    passkeyName: credRow.name,
+  };
+}
+

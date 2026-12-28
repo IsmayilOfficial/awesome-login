@@ -23,8 +23,10 @@ const NAV_ITEMS = [
   { path: '/profile', label: 'Profile', icon: 'profile' },
   { path: '/security', label: 'Security', icon: 'security' },
   { path: '/dashboard/sessions', label: 'Sessions', icon: 'sessions' },
-  { path: '/dashboard/activity', label: 'Activity', icon: 'activity' },
+  { path: '/dashboard/alerts', label: 'Alerts', icon: 'bell' },
   { path: '/dashboard/tokens', label: 'API Tokens', icon: 'key' },
+  { path: '/dashboard/webhooks', label: 'Webhooks', icon: 'webhook' },
+  { path: '/dashboard/activity', label: 'Activity', icon: 'activity' },
   { path: '/dashboard/settings', label: 'Settings', icon: 'settings' },
 ];
 
@@ -61,21 +63,119 @@ function buildStatusIndicator(ok, okText, warnText) {
   ]);
 }
 
+function buildSecurityScoreCard(securityScore, actions) {
+  if (!securityScore) return null;
+  const pct = Math.max(0, Math.min(100, Math.round((securityScore.score / (securityScore.maxScore || 100)) * 100)));
+  const gradeTone =
+    pct >= 85 ? 'status-ok' : pct >= 65 ? 'status-warn' : 'status-err';
+
+  return el('section', { className: 'surface-card score-card' }, [
+    el('div', { className: 'score-header' }, [
+      el('div', { className: 'score-headline' }, [
+        el('div', { className: 'score-grade-box', 'aria-label': `Security grade ${securityScore.grade}` }, [
+          el('span', { className: `score-grade ${gradeTone}`, text: securityScore.grade }),
+        ]),
+        el('div', {}, [
+          el('div', { className: 'score-title-row' }, [
+            el('h2', { className: 'section-title', text: 'Security posture score' }),
+            el('span', {
+              className: `status-inline tabular ${gradeTone}`,
+              text: `${securityScore.score}/${securityScore.maxScore} · ${securityScore.label}`,
+            }),
+          ]),
+          el('p', {
+            className: 'section-subtitle',
+            text: `${securityScore.completedCount} of ${securityScore.totalCount} recommended safeguards active.`,
+          }),
+        ]),
+      ]),
+      el('div', { className: 'score-bar-wrap' }, [
+        el('div', { className: 'score-bar-track', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, [
+          el('div', {
+            className: `score-bar-fill ${pct >= 85 ? 'fill-ok' : pct >= 65 ? 'fill-warn' : 'fill-err'}`,
+            style: `width: ${pct}%;`,
+          }),
+        ]),
+      ]),
+    ]),
+    el(
+      'div',
+      { className: 'checklist-grid' },
+      (securityScore.checks || []).map((item) => {
+        const isPass = item.status === 'pass';
+        const statusCls = isPass ? 'status-ok' : item.status === 'warn' ? 'status-warn' : 'status-err';
+        return el('div', { className: `checklist-item ${isPass ? 'is-pass' : 'is-action'}` }, [
+          el('div', { className: 'checklist-item-top' }, [
+            el('span', { className: `status-inline ${statusCls}` }, [
+              svgIcon(isPass ? 'check' : 'alert'),
+              el('span', { text: item.label }),
+            ]),
+            el('span', { className: 'mono field-hint tabular', text: `${item.points}/${item.maxPoints} pts` }),
+          ]),
+          el('p', { className: 'checklist-detail', text: item.detail }),
+          !isPass && item.ctaPath
+            ? el('div', {}, [
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-secondary btn-sm',
+                  text: item.ctaLabel || 'Fix now',
+                  onClick: () => actions.navigate(item.ctaPath),
+                }),
+              ])
+            : null,
+        ]);
+      })
+    ),
+  ]);
+}
+
 function buildOverviewSection(overview, actions) {
-  const { user, sessions, recentActivity, stats } = overview;
+  const { user, sessions, recentActivity, stats, securityScore } = overview;
+
+  const unreadBanner =
+    (stats.unreadAlertsCount || 0) > 0
+      ? el('div', { className: 'surface-card alert-summary-bar' }, [
+          el('div', { className: 'alert-summary-copy' }, [
+            svgIcon('bell', 'status-warn'),
+            el('div', {}, [
+              el('div', {
+                className: 'session-device',
+                text: `${stats.unreadAlertsCount} unread security ${stats.unreadAlertsCount === 1 ? 'alert' : 'alerts'}`,
+              }),
+              el('div', {
+                className: 'session-meta',
+                text: 'Unrecognized sign-ins or recovery code warnings require review.',
+              }),
+            ]),
+          ]),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            text: 'Review alerts',
+            onClick: () => actions.navigate('/dashboard/alerts'),
+          }),
+        ])
+      : null;
 
   const metricCards = el('div', { className: 'metrics-grid' }, [
     el('div', { className: 'surface-card' }, [
-      el('div', { className: 'metric-label', text: 'Account status' }),
-      el('div', { className: 'metric-value', text: user.accountStatus === 'active' ? 'Active' : user.accountStatus }),
+      el('div', { className: 'metric-label', text: 'Security score' }),
+      el('div', {
+        className: 'metric-value tabular',
+        text: securityScore ? `${securityScore.score}/100 (${securityScore.grade})` : '—',
+      }),
       el('div', { className: 'metric-meta' }, [
-        buildStatusIndicator(user.emailVerified, 'Email verified', 'Verification pending'),
+        buildStatusIndicator(
+          (securityScore?.score || 0) >= 85,
+          securityScore?.label || 'Strong',
+          securityScore?.label || 'Needs review'
+        ),
       ]),
     ]),
     el('div', { className: 'surface-card' }, [
       el('div', { className: 'metric-label', text: 'Active sessions' }),
       el('div', { className: 'metric-value tabular', text: String(stats.activeSessionsCount) }),
-      el('div', { className: 'metric-meta', text: 'Authenticated devices' }),
+      el('div', { className: 'metric-meta tabular', text: `${stats.trustedDevicesCount || 0} trusted device(s)` }),
     ]),
     el('div', { className: 'surface-card' }, [
       el('div', { className: 'metric-label', text: 'Multi-factor & passkeys' }),
@@ -102,15 +202,19 @@ function buildOverviewSection(overview, actions) {
       ]),
     ]),
     el('div', { className: 'surface-card' }, [
-      el('div', { className: 'metric-label', text: 'Password health' }),
+      el('div', { className: 'metric-label', text: 'API tokens & webhooks' }),
       el('div', {
-        className: 'metric-value',
-        text: stats.hasPassword ? STRENGTH_LABELS[user.passwordStrengthScore] || 'Configured' : 'OAuth Only',
+        className: 'metric-value tabular',
+        text: `${stats.activeTokensCount || 0} · ${stats.webhooksCount || 0}`,
       }),
-      el('div', {
-        className: 'metric-meta tabular',
-        text: user.passwordUpdatedAt ? `Updated ${formatDateOnly(user.passwordUpdatedAt)}` : 'No local password set',
-      }),
+      el('div', { className: 'metric-meta' }, [
+        (stats.expiringTokensCount || 0) > 0
+          ? el('span', {
+              className: 'status-warn',
+              text: `${stats.expiringTokensCount} token(s) need rotation`,
+            })
+          : el('span', { text: 'Tokens & hooks healthy' }),
+      ]),
     ]),
   ]);
 
@@ -258,7 +362,7 @@ function buildOverviewSection(overview, actions) {
         el('h1', { className: 'page-title', text: `Welcome back, ${user.fullName}` }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Monitor authentication health, active sessions, and identity controls from one workspace.',
+          text: 'Monitor authentication posture, security alerts, active sessions, and integrations from one workspace.',
         }),
       ]),
       el('button', {
@@ -268,7 +372,9 @@ function buildOverviewSection(overview, actions) {
         onClick: () => actions.navigate('/security'),
       }),
     ]),
+    unreadBanner,
     metricCards,
+    buildSecurityScoreCard(securityScore, actions),
     el('div', { className: 'dashboard-split' }, [identityCard, sessionsCard]),
     activityCard,
   ]);
@@ -576,20 +682,115 @@ function buildSessionsList(sessions, actions, allowRevokeAll = false) {
               },
             });
 
+            const trustBtn = !s.isTrustedDevice
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'btn btn-secondary btn-sm',
+                    onClick: async () => {
+                      setButtonLoading(trustBtn, true, 'Trusting...', 'Trust device');
+                      try {
+                        const res = await apiRequest(
+                          `/api/user/devices/trust-session/${encodeURIComponent(s.id)}`,
+                          { method: 'POST' }
+                        );
+                        showToast(res.message, 'success');
+                        await actions.reloadOverview();
+                      } catch (err) {
+                        showToast(err.message, 'error');
+                        setButtonLoading(trustBtn, false, 'Trusting...', 'Trust device');
+                      }
+                    },
+                  },
+                  [svgIcon('shieldCheck'), el('span', { text: 'Trust device' })]
+                )
+              : null;
+
             return el('div', { className: 'session-row' }, [
               el('div', {}, [
                 el('div', { className: 'session-device' }, [
                   el('span', { text: s.deviceLabel }),
                   s.isCurrent ? el('span', { className: 'status-ok', text: ' · Current session' }) : null,
+                  el('span', {
+                    className: s.isTrustedDevice ? 'status-ok' : 'status-warn',
+                    text: s.isTrustedDevice ? ' · Trusted device' : ' · Unrecognized device',
+                  }),
                 ]),
                 el('div', {
                   className: 'session-meta',
                   text: `IP ${s.ipAddress} · Signed in ${formatDateTime(s.createdAt)} · Expires ${formatDateOnly(s.expiresAt)}`,
                 }),
               ]),
-              revokeBtn,
+              el('div', { className: 'passkey-actions' }, [trustBtn, revokeBtn]),
             ]);
           })
+        ),
+  ]);
+}
+
+function buildTrustedDevicesCard(overview, actions) {
+  const devices = overview.trustedDevices || [];
+
+  return el('section', { className: 'surface-card' }, [
+    el('div', { className: 'section-header' }, [
+      el('div', {}, [
+        el('h2', { className: 'section-title', text: 'Trusted devices' }),
+        el('p', {
+          className: 'section-subtitle',
+          text: 'Recognized browsers and platforms that will not trigger new-device login alerts.',
+        }),
+      ]),
+      el('span', {
+        className: 'result-count',
+        text: `${devices.length} ${devices.length === 1 ? 'device' : 'devices'}`,
+      }),
+    ]),
+    devices.length === 0
+      ? el('div', {
+          className: 'empty-state',
+          text: 'No trusted devices saved yet. Use "Trust device" on an active session above to register one.',
+        })
+      : el(
+          'div',
+          { className: 'session-list' },
+          devices.map((dev) =>
+            el('div', { className: 'session-row' }, [
+              el('div', {}, [
+                el('div', { className: 'session-device' }, [
+                  el('span', { text: dev.deviceLabel }),
+                  el('span', { className: 'status-ok', text: ' · Trusted' }),
+                ]),
+                el('div', {
+                  className: 'session-meta',
+                  text: `Last IP ${dev.lastIp} · Trusted ${formatDateOnly(dev.trustedAt)} · Last seen ${formatDateTime(dev.lastSeenAt)}`,
+                }),
+              ]),
+              el('button', {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                text: 'Remove trust',
+                onClick: async () => {
+                  const confirmed = await confirmDialog({
+                    title: `Remove "${dev.deviceLabel}" from trusted devices?`,
+                    message: 'Future sign-ins from this device type will raise a new-device security alert.',
+                    confirmLabel: 'Remove trust',
+                    danger: true,
+                  });
+                  if (!confirmed) return;
+                  try {
+                    const res = await apiRequest(`/api/user/devices/${encodeURIComponent(dev.id)}`, {
+                      method: 'DELETE',
+                    });
+                    showToast(res.message, 'info');
+                    await actions.reloadOverview();
+                  } catch (err) {
+                    showToast(err.message, 'error');
+                  }
+                },
+              }),
+            ])
+          )
         ),
   ]);
 }
@@ -893,6 +1094,7 @@ function buildSecuritySection(overview, actions) {
   function renderTwoFactorEnabled() {
     clearEl(twoFactorSlot);
     const errSlot = el('div');
+    const regenSlot = el('div');
     const pwPair = stats.hasPassword
       ? createPasswordInput({
           id: 'disable-2fa-pw',
@@ -915,6 +1117,99 @@ function buildSecuritySection(overview, actions) {
       className: 'btn btn-danger btn-sm',
       text: 'Disable 2FA',
     });
+
+    const regenBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        onClick: async () => {
+          const confirmed = await confirmDialog({
+            title: 'Regenerate recovery backup codes?',
+            message: 'All previously issued unused backup codes will be permanently invalidated and replaced with 8 new single-use codes.',
+            confirmLabel: 'Regenerate codes',
+          });
+          if (!confirmed) return;
+
+          setButtonLoading(regenBtn, true, 'Generating...', 'Regenerate recovery codes');
+          try {
+            const res = await apiRequest('/api/user/2fa/backup-codes/regenerate', {
+              method: 'POST',
+            });
+            showToast('Generated 8 fresh recovery codes.', 'success');
+            clearEl(regenSlot);
+            regenSlot.appendChild(
+              createAlertBanner(
+                'success',
+                'Save these 8 fresh single-use recovery codes securely — they are shown only once and replace all previous backup codes:'
+              )
+            );
+            regenSlot.appendChild(
+              el(
+                'div',
+                { className: 'backup-codes-grid', style: 'margin: 12px 0;' },
+                res.backupCodes.map((c) =>
+                  el('div', { className: 'backup-code-item' }, [
+                    el('span', { className: 'backup-code', text: c }),
+                    createCopyButton(c, {
+                      label: `Copy code ${c}`,
+                      compact: true,
+                      successMessage: 'Recovery code copied.',
+                    }),
+                  ])
+                )
+              )
+            );
+            const dlBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                onClick: () => {
+                  const text = [
+                    'NEXUS AUTH — Two-Factor Recovery Codes (Regenerated)',
+                    `Account: ${user.email}`,
+                    `Generated: ${new Date().toISOString()}`,
+                    '',
+                    ...res.backupCodes,
+                    '',
+                  ].join('\n');
+                  triggerBlobDownload(
+                    new Blob([text], { type: 'text/plain;charset=utf-8' }),
+                    'nexus-auth-recovery-codes.txt'
+                  );
+                  showToast('Recovery codes downloaded.', 'success');
+                },
+              },
+              [svgIcon('download'), el('span', { text: 'Download (.txt)' })]
+            );
+            regenSlot.appendChild(
+              el('div', { className: 'backup-actions-row' }, [
+                createCopyButton(res.backupCodes.join('\n'), {
+                  label: 'Copy all codes',
+                  successMessage: 'All recovery codes copied.',
+                }),
+                dlBtn,
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-primary btn-sm',
+                  text: 'Done',
+                  onClick: () => actions.reloadOverview(),
+                }),
+              ])
+            );
+          } catch (err) {
+            showToast(err.message, 'error');
+          } finally {
+            clearEl(regenBtn);
+            regenBtn.disabled = false;
+            regenBtn.appendChild(svgIcon('rotate'));
+            regenBtn.appendChild(el('span', { text: 'Regenerate recovery codes' }));
+          }
+        },
+      },
+      [svgIcon('rotate'), el('span', { text: 'Regenerate recovery codes' })]
+    );
 
     const form = el('form', { className: 'totp-setup-box' }, [
       errSlot,
@@ -962,14 +1257,18 @@ function buildSecuritySection(overview, actions) {
     });
 
     twoFactorSlot.appendChild(
-      el('div', { className: 'form-between', style: 'flex-wrap: wrap;' }, [
+      el('div', { className: 'form-between', style: 'flex-wrap: wrap; gap: 10px;' }, [
         buildStatusIndicator(true, 'TOTP 2FA is active', 'Disabled'),
-        el('span', {
-          className: 'field-hint tabular',
-          text: `${stats.backupCodesRemaining ?? 0} backup code(s) remaining`,
-        }),
+        el('div', { className: 'backup-actions-row' }, [
+          el('span', {
+            className: `field-hint tabular ${(stats.backupCodesRemaining ?? 0) <= 2 ? 'status-warn' : ''}`,
+            text: `${stats.backupCodesRemaining ?? 0} backup code(s) remaining`,
+          }),
+          regenBtn,
+        ]),
       ])
     );
+    twoFactorSlot.appendChild(regenSlot);
     twoFactorSlot.appendChild(form);
   }
 
@@ -1045,13 +1344,14 @@ function buildSecuritySection(overview, actions) {
         el('h1', { className: 'page-title', text: 'Security Center' }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Manage passwords, passkeys, two-factor protection, active sessions, and authentication logs.',
+          text: 'Manage passkeys, passwords, two-factor recovery codes, trusted devices, and authentication logs.',
         }),
       ]),
     ]),
     passkeysCard,
     el('div', { className: 'dashboard-split' }, [passwordCard, twoFactorCard]),
     buildSessionsList(sessions, actions, true),
+    buildTrustedDevicesCard(overview, actions),
     historyCard,
   ]);
 }
@@ -1308,11 +1608,12 @@ function buildSessionsSection(overview, actions) {
         el('h1', { className: 'page-title', text: 'Active Sessions' }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Review every browser and device currently signed in to your account.',
+          text: 'Review every browser and device currently signed in to your account and manage trusted platforms.',
         }),
       ]),
     ]),
     buildSessionsList(overview.sessions, actions, true),
+    buildTrustedDevicesCard(overview, actions),
   ]);
 }
 
@@ -1531,6 +1832,7 @@ function buildTokensSection() {
   const params = new URLSearchParams(window.location.search);
   let formVisible = params.get('create') === '1';
 
+  const warningSlot = el('div');
   const revealSlot = el('div');
   const formSlot = el('div');
   const listSlot = el('div');
@@ -1540,10 +1842,150 @@ function buildTokensSection() {
     { id: 'profile:read', label: 'Read profile', description: 'View account profile details and overview summary.' },
     { id: 'sessions:read', label: 'Read sessions', description: 'List active authenticated browsers and devices.' },
     { id: 'sessions:revoke', label: 'Revoke sessions', description: 'Terminate active device sessions remotely.' },
-    { id: 'activity:read', label: 'Read activity logs', description: 'Query and export account audit events.' },
+    { id: 'activity:read', label: 'Read activity logs', description: 'Query security alerts and export account audit events.' },
     { id: 'passkeys:read', label: 'Read passkeys', description: 'List registered passkey metadata (never exposes keys).' },
     { id: 'account:export', label: 'Export account data', description: 'Download the portable JSON account archive.' },
   ];
+
+  // Interactive API Token Playground state (memory only)
+  const PLAYGROUND_ENDPOINTS = [
+    { path: '/api/auth/me', scope: 'profile:read', label: 'GET /api/auth/me' },
+    { path: '/api/user/overview', scope: 'profile:read', label: 'GET /api/user/overview' },
+    { path: '/api/user/profile', scope: 'profile:read', label: 'GET /api/user/profile' },
+    { path: '/api/user/sessions', scope: 'sessions:read', label: 'GET /api/user/sessions' },
+    { path: '/api/user/devices', scope: 'sessions:read', label: 'GET /api/user/devices' },
+    { path: '/api/user/activity', scope: 'activity:read', label: 'GET /api/user/activity' },
+    { path: '/api/user/alerts', scope: 'activity:read', label: 'GET /api/user/alerts' },
+    { path: '/api/user/passkeys', scope: 'passkeys:read', label: 'GET /api/user/passkeys' },
+    { path: '/api/user/export', scope: 'account:export', label: 'GET /api/user/export' },
+  ];
+
+  const playgroundTokenPair = createPasswordInput({
+    id: 'playground-token-input',
+    name: 'bearerToken',
+    placeholder: 'Paste an nx_pat_… token (kept in memory only)',
+    autocomplete: 'off',
+  });
+  const playgroundEndpointSelect = el(
+    'select',
+    { id: 'playground-endpoint-select', className: 'form-input mono' },
+    PLAYGROUND_ENDPOINTS.map((ep) => el('option', { value: ep.path, text: ep.label }))
+  );
+  const playgroundScopeHint = el('span', {
+    className: 'field-hint mono',
+    text: `Required scope: ${PLAYGROUND_ENDPOINTS[0].scope}`,
+  });
+  playgroundEndpointSelect.addEventListener('change', () => {
+    const match = PLAYGROUND_ENDPOINTS.find((e) => e.path === playgroundEndpointSelect.value);
+    playgroundScopeHint.textContent = match ? `Required scope: ${match.scope}` : '';
+  });
+
+  const playgroundResultSlot = el('div');
+  const playgroundSendBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      onClick: async () => {
+        const token = playgroundTokenPair.input.value.trim();
+        const endpoint = playgroundEndpointSelect.value;
+        if (!token) {
+          clearEl(playgroundResultSlot);
+          playgroundResultSlot.appendChild(
+            createAlertBanner('error', 'Paste a personal access token (nx_pat_…) to run a live Bearer test.')
+          );
+          playgroundTokenPair.input.focus();
+          return;
+        }
+        setButtonLoading(playgroundSendBtn, true, 'Sending...', 'Send test request');
+        const started = performance.now();
+        try {
+          // Use credentials: 'omit' so the request verifies pure Bearer token authentication
+          const res = await fetch(endpoint, {
+            method: 'GET',
+            credentials: 'omit',
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          const elapsed = Math.round(performance.now() - started);
+          const rawText = await res.text();
+          let formatted = rawText;
+          try {
+            formatted = JSON.stringify(JSON.parse(rawText), null, 2);
+          } catch {
+            // Keep plain text
+          }
+
+          clearEl(playgroundResultSlot);
+          const ok = res.ok;
+          playgroundResultSlot.appendChild(
+            el('div', { className: 'playground-response' }, [
+              el('div', { className: 'playground-response-meta' }, [
+                el('span', {
+                  className: `status-inline mono ${ok ? 'status-ok' : 'status-err'}`,
+                  text: `HTTP ${res.status} ${res.statusText || (ok ? 'OK' : 'Error')}`,
+                }),
+                el('span', { className: 'mono field-hint tabular', text: `${elapsed} ms` }),
+              ]),
+              el('pre', { className: 'code-snippet mono', text: formatted }),
+            ])
+          );
+          loadTokens();
+        } catch (err) {
+          clearEl(playgroundResultSlot);
+          playgroundResultSlot.appendChild(createAlertBanner('error', err.message));
+        } finally {
+          clearEl(playgroundSendBtn);
+          playgroundSendBtn.disabled = false;
+          playgroundSendBtn.appendChild(svgIcon('play'));
+          playgroundSendBtn.appendChild(el('span', { text: 'Send test request' }));
+        }
+      },
+    },
+    [svgIcon('play'), el('span', { text: 'Send test request' })]
+  );
+
+  const playgroundCard = el('section', { className: 'surface-card', id: 'token-playground-card' }, [
+    el('div', { className: 'section-header' }, [
+      el('div', {}, [
+        el('h2', { className: 'section-title', text: 'Interactive API token playground' }),
+        el('p', {
+          className: 'section-subtitle',
+          text: 'Test Bearer authentication and verify least-privilege scope enforcement in real time (cookies omitted).',
+        }),
+      ]),
+    ]),
+    el('div', { className: 'playground-grid' }, [
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', for: 'playground-token-input', text: 'Bearer token' }),
+        playgroundTokenPair.wrap,
+        el('span', {
+          className: 'field-hint',
+          text: 'Stored only in memory for this view; never saved to browser storage.',
+        }),
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('label', { className: 'form-label', for: 'playground-endpoint-select', text: 'Target endpoint' }),
+        playgroundEndpointSelect,
+        playgroundScopeHint,
+      ]),
+    ]),
+    el('div', { className: 'backup-actions-row', style: 'margin-top: 14px;' }, [
+      playgroundSendBtn,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm',
+        text: 'Clear output',
+        onClick: () => {
+          clearEl(playgroundResultSlot);
+          playgroundTokenPair.input.value = '';
+        },
+      }),
+    ]),
+    playgroundResultSlot,
+  ]);
 
   const toggleCreateBtn = el(
     'button',
@@ -1558,7 +2000,7 @@ function buildTokensSection() {
     [svgIcon('plus'), el('span', { text: 'New API token' })]
   );
 
-  function renderOneTimeReveal(createdToken, plainToken) {
+  function renderOneTimeReveal(createdToken, plainToken, mode = 'created') {
     clearEl(revealSlot);
     const sampleEndpoint = createdToken.scopes.includes('profile:read')
       ? '/api/auth/me'
@@ -1574,6 +2016,23 @@ function buildTokensSection() {
 
     const curlSnippet = `curl -H "Authorization: Bearer ${plainToken}" \\\n  ${window.location.origin}${sampleEndpoint}`;
 
+    const loadInPlaygroundBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary btn-sm',
+        onClick: () => {
+          playgroundTokenPair.input.value = plainToken;
+          playgroundEndpointSelect.value = sampleEndpoint;
+          const match = PLAYGROUND_ENDPOINTS.find((e) => e.path === sampleEndpoint);
+          playgroundScopeHint.textContent = match ? `Required scope: ${match.scope}` : '';
+          playgroundCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          showToast('Token loaded into playground (memory only).', 'info');
+        },
+      },
+      [svgIcon('play'), el('span', { text: 'Load in playground' })]
+    );
+
     const dismissBtn = el('button', {
       type: 'button',
       className: 'btn btn-secondary btn-sm',
@@ -1585,7 +2044,9 @@ function buildTokensSection() {
       el('section', { className: 'surface-card token-reveal-card' }, [
         createAlertBanner(
           'success',
-          `Token "${createdToken.name}" created. Copy it now — for your security, this secret is stored only as a SHA-256 hash and cannot be shown again.`
+          mode === 'rotated'
+            ? `Token "${createdToken.name}" rotated and previous secret revoked. Copy the new token now — it cannot be shown again.`
+            : `Token "${createdToken.name}" created. Copy it now — for your security, this secret is stored only as a SHA-256 hash and cannot be shown again.`
         ),
         el('div', { className: 'stack-lg', style: 'gap: 14px;' }, [
           el('div', { className: 'form-field' }, [
@@ -1609,7 +2070,7 @@ function buildTokensSection() {
             ]),
             el('pre', { className: 'code-snippet mono', text: curlSnippet }),
           ]),
-          el('div', { className: 'backup-actions-row' }, [dismissBtn]),
+          el('div', { className: 'backup-actions-row' }, [loadInPlaygroundBtn, dismissBtn]),
         ]),
       ])
     );
@@ -1730,7 +2191,7 @@ function buildTokensSection() {
         });
         formVisible = false;
         renderCreateForm();
-        renderOneTimeReveal(res.token, res.plainToken);
+        renderOneTimeReveal(res.token, res.plainToken, 'created');
         showToast('API token created.', 'success');
         await loadTokens();
       } catch (err) {
@@ -1759,6 +2220,7 @@ function buildTokensSection() {
 
   async function loadTokens() {
     clearEl(listSlot);
+    clearEl(warningSlot);
     listSlot.appendChild(el('div', { className: 'skeleton-line', style: 'width: 60%; margin: 18px 0;' }));
     try {
       const res = await apiRequest('/api/user/tokens');
@@ -1768,6 +2230,20 @@ function buildTokensSection() {
       const tokens = res.tokens || [];
       const activeCount = tokens.filter((t) => t.status === 'active').length;
       countLabel.textContent = `${activeCount} active · ${tokens.length} total`;
+
+      const expiringSoon = tokens.filter((t) => t.status === 'active' && t.expiryWarning === 'expiring_soon');
+      const neverExpires = tokens.filter((t) => t.status === 'active' && t.expiryWarning === 'never_expires');
+      if (expiringSoon.length > 0 || neverExpires.length > 0) {
+        const parts = [];
+        if (expiringSoon.length > 0) parts.push(`${expiringSoon.length} expiring within 7 days`);
+        if (neverExpires.length > 0) parts.push(`${neverExpires.length} without an expiration date`);
+        warningSlot.appendChild(
+          createAlertBanner(
+            'info',
+            `Token hygiene notice: ${parts.join(' and ')}. Use one-click Rotate to issue a fresh secret and revoke the old one.`
+          )
+        );
+      }
 
       clearEl(listSlot);
       if (tokens.length === 0) {
@@ -1800,9 +2276,46 @@ function buildTokensSection() {
                 : `Expires ${formatDateOnly(tok.expiresAt)}`
               : 'Never expires';
 
+            const warningLine =
+              tok.status === 'active' && tok.expiryWarning === 'expiring_soon'
+                ? `Expiring in ${tok.daysUntilExpiry} day(s) — rotate soon`
+                : tok.status === 'active' && tok.expiryWarning === 'never_expires'
+                  ? 'No expiration configured — periodic rotation recommended'
+                  : null;
+
             const lastUsedMeta = tok.lastUsedAt
               ? `Last used ${formatDateTime(tok.lastUsedAt)}${tok.lastUsedIp ? ` (${tok.lastUsedIp})` : ''}`
               : 'Never used';
+
+            const rotateBtn =
+              tok.status !== 'revoked'
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-sm',
+                      onClick: async () => {
+                        const confirmed = await confirmDialog({
+                          title: `Rotate API token "${tok.name}"?`,
+                          message: 'This issues a brand new token secret with the same scopes and immediately revokes the current token.',
+                          confirmLabel: 'Rotate token',
+                        });
+                        if (!confirmed) return;
+                        try {
+                          const r = await apiRequest(`/api/user/tokens/${encodeURIComponent(tok.id)}/rotate`, {
+                            method: 'POST',
+                          });
+                          renderOneTimeReveal(r.token, r.plainToken, 'rotated');
+                          showToast('API token rotated.', 'success');
+                          await loadTokens();
+                        } catch (err) {
+                          showToast(err.message, 'error');
+                        }
+                      },
+                    },
+                    [svgIcon('rotate'), el('span', { text: 'Rotate' })]
+                  )
+                : null;
 
             const actionBtn =
               tok.status === 'active'
@@ -1866,13 +2379,19 @@ function buildTokensSection() {
                   el('span', { className: 'mono field-hint', text: `${tok.tokenPrefix}…` }),
                   el('span', { className: 'field-hint', text: `· Created ${formatDateOnly(tok.createdAt)} · ${expiryMeta}` }),
                 ]),
+                warningLine
+                  ? el('div', { className: 'status-inline status-warn', style: 'font-size: 12px;' }, [
+                      svgIcon('alert'),
+                      el('span', { text: warningLine }),
+                    ])
+                  : null,
                 el('div', { className: 'field-hint', text: lastUsedMeta }),
                 el('div', {
                   className: 'token-scopes-line mono',
                   text: `Scopes: ${tok.scopes.join(', ')}`,
                 }),
               ]),
-              el('div', { className: 'passkey-actions' }, [actionBtn]),
+              el('div', { className: 'passkey-actions' }, [rotateBtn, actionBtn]),
             ]);
           })
         )
@@ -1892,11 +2411,12 @@ function buildTokensSection() {
         el('h1', { className: 'page-title', text: 'API Tokens' }),
         el('p', {
           className: 'page-subtitle',
-          text: 'Issue scoped Bearer tokens for scripts and integrations. Secrets are hashed with SHA-256 and displayed only once.',
+          text: 'Issue, rotate, and test scoped Bearer tokens for scripts and integrations. Secrets are hashed with SHA-256.',
         }),
       ]),
       toggleCreateBtn,
     ]),
+    warningSlot,
     revealSlot,
     formSlot,
     el('section', { className: 'surface-card' }, [
@@ -1906,6 +2426,677 @@ function buildTokensSection() {
           el('p', {
             className: 'section-subtitle',
             text: 'Use Authorization: Bearer <token> on matching scoped API endpoints.',
+          }),
+        ]),
+        countLabel,
+      ]),
+      listSlot,
+    ]),
+    playgroundCard,
+  ]);
+}
+
+function buildAlertsSection(actions, onUnreadChange) {
+  let unreadOnly = false;
+  const listSlot = el('div');
+  const countLabel = el('span', { className: 'result-count', text: '' });
+
+  const filterBtns = [
+    { key: false, label: 'All alerts' },
+    { key: true, label: 'Unread only' },
+  ].map((tab) => {
+    const btn = el('button', {
+      type: 'button',
+      className: `filter-tab ${tab.key === unreadOnly ? 'active' : ''}`,
+      text: tab.label,
+      onClick: () => {
+        unreadOnly = tab.key;
+        filterBtns.forEach((b, idx) => b.classList.toggle('active', [false, true][idx] === unreadOnly));
+        loadAlerts();
+      },
+    });
+    return btn;
+  });
+
+  const markAllBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-secondary btn-sm',
+      onClick: async () => {
+        setButtonLoading(markAllBtn, true, 'Updating...', 'Mark all read');
+        try {
+          await apiRequest('/api/user/alerts/read-all', { method: 'POST' });
+          showToast('All security alerts marked as read.', 'success');
+          if (onUnreadChange) onUnreadChange(0);
+          await loadAlerts();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          setButtonLoading(markAllBtn, false, 'Updating...', 'Mark all read');
+        }
+      },
+    },
+    [svgIcon('check'), el('span', { text: 'Mark all read' })]
+  );
+
+  async function loadAlerts() {
+    clearEl(listSlot);
+    listSlot.appendChild(el('div', { className: 'skeleton-line', style: 'width: 60%; margin: 18px 0;' }));
+    try {
+      const qs = unreadOnly ? '?unreadOnly=true' : '';
+      const res = await apiRequest(`/api/user/alerts${qs}`);
+      const alerts = res.alerts || [];
+      if (!unreadOnly && onUnreadChange) {
+        onUnreadChange(res.unreadCount || 0);
+      }
+      countLabel.textContent = `${alerts.length} ${alerts.length === 1 ? 'alert' : 'alerts'}`;
+      markAllBtn.disabled = (res.unreadCount || 0) === 0 && !unreadOnly;
+
+      clearEl(listSlot);
+      if (alerts.length === 0) {
+        listSlot.appendChild(
+          el('div', {
+            className: 'empty-state',
+            text: unreadOnly
+              ? 'No unread security alerts right now.'
+              : 'No security alerts recorded yet. Unrecognized device logins and low recovery code warnings appear here.',
+          })
+        );
+        return;
+      }
+
+      listSlot.appendChild(
+        el(
+          'div',
+          { className: 'alert-list' },
+          alerts.map((al) => {
+            const sevClass =
+              al.severity === 'critical'
+                ? 'status-err'
+                : al.severity === 'warning'
+                  ? 'status-warn'
+                  : 'status-ok';
+            const sevLabel =
+              al.severity === 'critical'
+                ? 'Critical'
+                : al.severity === 'warning'
+                  ? 'Warning'
+                  : 'Notice';
+
+            return el('div', { className: `alert-row ${al.isUnread ? 'is-unread' : ''}` }, [
+              el('div', { className: 'alert-row-main' }, [
+                el('div', { className: 'token-title-row' }, [
+                  el('span', { className: `status-inline ${sevClass}` }, [
+                    svgIcon(al.severity === 'info' ? 'check' : 'alert'),
+                    el('span', { text: sevLabel }),
+                  ]),
+                  el('span', { className: 'session-device', text: al.title }),
+                  al.isUnread ? el('span', { className: 'status-warn', style: 'font-size: 12px;', text: '· Unread' }) : null,
+                ]),
+                el('p', { className: 'alert-row-message', text: al.message }),
+                el('div', {
+                  className: 'session-meta',
+                  text: `IP ${al.ipAddress}${al.deviceLabel ? ` · ${al.deviceLabel}` : ''} · ${formatDateTime(al.createdAt)}`,
+                }),
+              ]),
+              el('div', { className: 'passkey-actions' }, [
+                al.isUnread
+                  ? el('button', {
+                      type: 'button',
+                      className: 'btn btn-secondary btn-sm',
+                      text: 'Mark read',
+                      onClick: async () => {
+                        try {
+                          await apiRequest(`/api/user/alerts/${encodeURIComponent(al.id)}/read`, {
+                            method: 'POST',
+                          });
+                          await loadAlerts();
+                          const all = await apiRequest('/api/user/alerts');
+                          if (onUnreadChange) onUnreadChange(all.unreadCount || 0);
+                        } catch (err) {
+                          showToast(err.message, 'error');
+                        }
+                      },
+                    })
+                  : null,
+                el('button', {
+                  type: 'button',
+                  className: 'btn btn-ghost btn-sm',
+                  text: 'Dismiss',
+                  onClick: async () => {
+                    try {
+                      await apiRequest(`/api/user/alerts/${encodeURIComponent(al.id)}`, {
+                        method: 'DELETE',
+                      });
+                      showToast('Alert dismissed.', 'info');
+                      await loadAlerts();
+                      const all = await apiRequest('/api/user/alerts');
+                      if (onUnreadChange) onUnreadChange(all.unreadCount || 0);
+                    } catch (err) {
+                      showToast(err.message, 'error');
+                    }
+                  },
+                }),
+              ]),
+            ]);
+          })
+        )
+      );
+    } catch (err) {
+      clearEl(listSlot);
+      listSlot.appendChild(createAlertBanner('error', err.message));
+    }
+  }
+
+  loadAlerts();
+
+  return el('div', { className: 'stack-lg view-enter' }, [
+    el('div', { className: 'page-header' }, [
+      el('div', {}, [
+        el('h1', { className: 'page-title', text: 'Security Alerts' }),
+        el('p', {
+          className: 'page-subtitle',
+          text: 'Real-time notifications for unrecognized device logins, password resets, and depleted recovery codes.',
+        }),
+      ]),
+      el('div', { className: 'backup-actions-row' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          text: 'Inspect sessions',
+          onClick: () => actions.navigate('/dashboard/sessions'),
+        }),
+        markAllBtn,
+      ]),
+    ]),
+    el('section', { className: 'surface-card' }, [
+      el('div', { className: 'activity-toolbar' }, [
+        el('div', { className: 'filter-tabs' }, filterBtns),
+        countLabel,
+      ]),
+      listSlot,
+    ]),
+  ]);
+}
+
+function buildWebhooksSection() {
+  const params = new URLSearchParams(window.location.search);
+  let formVisible = params.get('create') === '1';
+
+  const revealSlot = el('div');
+  const formSlot = el('div');
+  const listSlot = el('div');
+  const countLabel = el('span', { className: 'result-count', text: '' });
+  const openDeliveryIds = new Set();
+
+  let availableEvents = [
+    { id: 'auth.login_new_device', label: 'New device sign-in', description: 'Triggered when a session starts from an untrusted browser or device.' },
+    { id: 'auth.login_success', label: 'Successful sign-in', description: 'Triggered on every password, 2FA, passkey, or OAuth sign-in.' },
+    { id: 'security.password_changed', label: 'Password changed', description: 'Triggered when the account password is updated or reset.' },
+    { id: 'security.2fa_changed', label: '2FA & backup codes', description: 'Triggered when TOTP is enabled, disabled, or backup codes are regenerated.' },
+    { id: 'security.passkey_changed', label: 'Passkeys updated', description: 'Triggered when a WebAuthn passkey is registered or removed.' },
+    { id: 'security.api_token_changed', label: 'API tokens updated', description: 'Triggered when personal API tokens are created, rotated, or revoked.' },
+    { id: 'security.alert_created', label: 'Security alerts', description: 'Triggered whenever a warning or critical security alert is raised.' },
+  ];
+
+  const toggleCreateBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      onClick: () => {
+        formVisible = !formVisible;
+        renderCreateForm();
+      },
+    },
+    [svgIcon('plus'), el('span', { text: 'Add webhook' })]
+  );
+
+  function renderSecretReveal(webhook, signingSecret, rotated = false) {
+    clearEl(revealSlot);
+    const verifySnippet = `// Verify X-Nexus-Signature: t=<timestamp>,v1=<hmac_sha256>\nconst expected = crypto\n  .createHmac('sha256', '${signingSecret}')\n  .update(\`\${ts}.\${rawBody}\`)\n  .digest('hex');`;
+
+    revealSlot.appendChild(
+      el('section', { className: 'surface-card token-reveal-card' }, [
+        createAlertBanner(
+          'success',
+          rotated
+            ? `Signing secret rotated for "${webhook.name}". Update your receiver with the new secret below — it is shown only once.`
+            : `Webhook "${webhook.name}" registered. Store this HMAC-SHA256 signing secret securely — it is shown only once.`
+        ),
+        el('div', { className: 'stack-lg', style: 'gap: 14px;' }, [
+          el('div', { className: 'form-field' }, [
+            el('div', { className: 'form-label-row' }, [
+              el('span', { className: 'form-label', text: 'Webhook signing secret' }),
+              createCopyButton(signingSecret, {
+                label: 'Copy secret',
+                successMessage: 'Signing secret copied.',
+              }),
+            ]),
+            el('div', { className: 'secret-key-box', text: signingSecret }),
+          ]),
+          el('div', { className: 'form-field' }, [
+            el('span', { className: 'form-label', text: 'Signature verification (Node.js)' }),
+            el('pre', { className: 'code-snippet mono', text: verifySnippet }),
+          ]),
+          el('div', { className: 'backup-actions-row' }, [
+            el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              text: 'Done',
+              onClick: () => clearEl(revealSlot),
+            }),
+          ]),
+        ]),
+      ])
+    );
+  }
+
+  function renderCreateForm() {
+    clearEl(formSlot);
+    if (!formVisible) return;
+
+    const alertSlot = el('div');
+    const nameInput = el('input', {
+      id: 'webhook-name-input',
+      type: 'text',
+      className: 'form-input',
+      placeholder: 'e.g. SIEM Collector, Slack Bridge',
+      maxlength: '60',
+      required: true,
+    });
+    const urlInput = el('input', {
+      id: 'webhook-url-input',
+      type: 'url',
+      className: 'form-input mono',
+      placeholder: 'https://hooks.example.com/nexus-auth',
+      maxlength: '500',
+      required: true,
+    });
+
+    const eventCheckboxes = availableEvents.map((ev) => {
+      const cb = el('input', {
+        type: 'checkbox',
+        id: `wh-ev-${ev.id}`,
+        className: 'checkbox-input',
+        value: ev.id,
+        checked: ev.id === 'auth.login_new_device' || ev.id === 'security.alert_created',
+      });
+      return {
+        ev,
+        cb,
+        row: el('label', { className: 'scope-option', for: `wh-ev-${ev.id}` }, [
+          cb,
+          el('div', { className: 'scope-copy' }, [
+            el('span', { className: 'scope-id mono', text: ev.id }),
+            el('span', { className: 'scope-desc', text: ev.description }),
+          ]),
+        ]),
+      };
+    });
+
+    const submitBtn = el('button', {
+      type: 'submit',
+      className: 'btn btn-primary btn-sm',
+      text: 'Create webhook',
+    });
+
+    const form = el('form', { className: 'form-stack', novalidate: true }, [
+      alertSlot,
+      el('div', { className: 'token-form-grid' }, [
+        el('div', { className: 'form-field' }, [
+          el('label', { className: 'form-label', for: 'webhook-name-input', text: 'Endpoint label' }),
+          nameInput,
+        ]),
+        el('div', { className: 'form-field' }, [
+          el('label', { className: 'form-label', for: 'webhook-url-input', text: 'Destination URL' }),
+          urlInput,
+          el('span', { className: 'field-hint', text: 'Must be a public HTTPS/HTTP endpoint (private networks blocked).' }),
+        ]),
+      ]),
+      el('div', { className: 'form-field' }, [
+        el('span', { className: 'form-label', text: 'Subscribed security events' }),
+        el('div', { className: 'scope-grid' }, eventCheckboxes.map((item) => item.row)),
+      ]),
+      el('div', { className: 'backup-actions-row' }, [
+        submitBtn,
+        el('button', {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          text: 'Cancel',
+          onClick: () => {
+            formVisible = false;
+            renderCreateForm();
+          },
+        }),
+      ]),
+    ]);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearEl(alertSlot);
+      const selected = eventCheckboxes.filter((x) => x.cb.checked).map((x) => x.ev.id);
+      if (!nameInput.value.trim()) {
+        alertSlot.appendChild(createAlertBanner('error', 'Enter a label for this webhook endpoint.'));
+        nameInput.focus();
+        return;
+      }
+      if (!urlInput.value.trim()) {
+        alertSlot.appendChild(createAlertBanner('error', 'Enter a destination webhook URL.'));
+        urlInput.focus();
+        return;
+      }
+      if (selected.length === 0) {
+        alertSlot.appendChild(createAlertBanner('error', 'Select at least one security event.'));
+        return;
+      }
+
+      setButtonLoading(submitBtn, true, 'Creating...', 'Create webhook');
+      try {
+        const res = await apiRequest('/api/user/webhooks', {
+          method: 'POST',
+          body: {
+            name: nameInput.value.trim(),
+            url: urlInput.value.trim(),
+            events: selected,
+          },
+        });
+        formVisible = false;
+        renderCreateForm();
+        renderSecretReveal(res.webhook, res.signingSecret, false);
+        showToast('Signed webhook created.', 'success');
+        await loadWebhooks();
+      } catch (err) {
+        alertSlot.appendChild(createAlertBanner('error', err.message));
+      } finally {
+        setButtonLoading(submitBtn, false, 'Creating...', 'Create webhook');
+      }
+    });
+
+    formSlot.appendChild(
+      el('section', { className: 'surface-card' }, [
+        el('div', { className: 'section-header' }, [
+          el('div', {}, [
+            el('h2', { className: 'section-title', text: 'Register signed security webhook' }),
+            el('p', {
+              className: 'section-subtitle',
+              text: 'Receive signed JSON payloads over HTTPS whenever key identity events happen.',
+            }),
+          ]),
+        ]),
+        form,
+      ])
+    );
+    window.setTimeout(() => nameInput.focus(), 10);
+  }
+
+  async function loadWebhooks() {
+    clearEl(listSlot);
+    listSlot.appendChild(el('div', { className: 'skeleton-line', style: 'width: 60%; margin: 18px 0;' }));
+    try {
+      const res = await apiRequest('/api/user/webhooks');
+      if (Array.isArray(res.availableEvents) && res.availableEvents.length > 0) {
+        availableEvents = res.availableEvents;
+      }
+      const webhooks = res.webhooks || [];
+      const activeCount = webhooks.filter((h) => h.active).length;
+      countLabel.textContent = `${activeCount} active · ${webhooks.length} total`;
+
+      clearEl(listSlot);
+      if (webhooks.length === 0) {
+        listSlot.appendChild(
+          el('div', {
+            className: 'empty-state',
+            text: 'No security webhooks configured yet. Add an HTTPS endpoint to stream HMAC-SHA256 signed identity alerts.',
+          })
+        );
+        return;
+      }
+
+      listSlot.appendChild(
+        el(
+          'div',
+          { className: 'webhook-list' },
+          webhooks.map((hook) => {
+            const deliveriesSlot = el('div');
+            let deliveriesOpen = openDeliveryIds.has(hook.id);
+
+            async function refreshDeliveries() {
+              clearEl(deliveriesSlot);
+              deliveriesSlot.appendChild(
+                el('div', { className: 'skeleton-line', style: 'width: 50%; margin: 10px 0;' })
+              );
+              try {
+                const delRes = await apiRequest(
+                  `/api/user/webhooks/${encodeURIComponent(hook.id)}/deliveries?limit=10`
+                );
+                clearEl(deliveriesSlot);
+                const rows = delRes.deliveries || [];
+                if (rows.length === 0) {
+                  deliveriesSlot.appendChild(
+                    el('div', { className: 'field-hint', style: 'padding-top: 10px;', text: 'No deliveries recorded yet.' })
+                  );
+                  return;
+                }
+                deliveriesSlot.appendChild(
+                  el(
+                    'div',
+                    { className: 'deliveries-list' },
+                    rows.map((d) =>
+                      el('div', { className: 'delivery-row' }, [
+                        el('div', { className: 'token-title-row' }, [
+                          el('span', {
+                            className: `status-inline mono ${d.success ? 'status-ok' : 'status-err'}`,
+                            text: d.statusCode ? `HTTP ${d.statusCode}` : 'Failed',
+                          }),
+                          el('span', { className: 'mono field-hint', text: d.eventType }),
+                          d.errorMessage
+                            ? el('span', { className: 'field-hint', text: `· ${d.errorMessage}` })
+                            : null,
+                        ]),
+                        el('div', {
+                          className: 'mono field-hint tabular',
+                          text: `${d.durationMs ?? 0} ms · ${formatDateTime(d.createdAt)}`,
+                        }),
+                      ])
+                    )
+                  )
+                );
+              } catch (err) {
+                clearEl(deliveriesSlot);
+                deliveriesSlot.appendChild(createAlertBanner('error', err.message));
+              }
+            }
+
+            if (deliveriesOpen) {
+              refreshDeliveries();
+            }
+
+            const testBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                onClick: async () => {
+                  setButtonLoading(testBtn, true, 'Sending...', 'Send test');
+                  try {
+                    const r = await apiRequest(`/api/user/webhooks/${encodeURIComponent(hook.id)}/test`, {
+                      method: 'POST',
+                    });
+                    showToast(r.message, r.delivery?.success ? 'success' : 'error');
+                    openDeliveryIds.add(hook.id);
+                    await loadWebhooks();
+                  } catch (err) {
+                    showToast(err.message, 'error');
+                  } finally {
+                    clearEl(testBtn);
+                    testBtn.disabled = false;
+                    testBtn.appendChild(svgIcon('play'));
+                    testBtn.appendChild(el('span', { text: 'Send test' }));
+                  }
+                },
+              },
+              [svgIcon('play'), el('span', { text: 'Send test' })]
+            );
+
+            const toggleActiveBtn = el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              text: hook.active ? 'Pause' : 'Resume',
+              onClick: async () => {
+                try {
+                  const r = await apiRequest(`/api/user/webhooks/${encodeURIComponent(hook.id)}`, {
+                    method: 'PATCH',
+                    body: { active: !hook.active },
+                  });
+                  showToast(r.message, 'info');
+                  await loadWebhooks();
+                } catch (err) {
+                  showToast(err.message, 'error');
+                }
+              },
+            });
+
+            const rotateSecretBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-secondary btn-sm',
+                onClick: async () => {
+                  const confirmed = await confirmDialog({
+                    title: `Rotate signing secret for "${hook.name}"?`,
+                    message: 'The current whsec_ signing secret will immediately stop signing outgoing deliveries.',
+                    confirmLabel: 'Rotate secret',
+                  });
+                  if (!confirmed) return;
+                  try {
+                    const r = await apiRequest(
+                      `/api/user/webhooks/${encodeURIComponent(hook.id)}/rotate-secret`,
+                      { method: 'POST' }
+                    );
+                    renderSecretReveal(r.webhook, r.signingSecret, true);
+                    showToast(r.message, 'success');
+                    await loadWebhooks();
+                  } catch (err) {
+                    showToast(err.message, 'error');
+                  }
+                },
+              },
+              [svgIcon('rotate'), el('span', { text: 'Rotate secret' })]
+            );
+
+            const deliveriesBtn = el('button', {
+              type: 'button',
+              className: 'btn btn-secondary btn-sm',
+              text: deliveriesOpen ? 'Hide logs' : 'Deliveries',
+              onClick: () => {
+                deliveriesOpen = !deliveriesOpen;
+                if (deliveriesOpen) {
+                  openDeliveryIds.add(hook.id);
+                  deliveriesBtn.textContent = 'Hide logs';
+                  refreshDeliveries();
+                } else {
+                  openDeliveryIds.delete(hook.id);
+                  deliveriesBtn.textContent = 'Deliveries';
+                  clearEl(deliveriesSlot);
+                }
+              },
+            });
+
+            const deleteBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'btn btn-danger btn-sm',
+                onClick: async () => {
+                  const confirmed = await confirmDialog({
+                    title: `Delete webhook "${hook.name}"?`,
+                    message: 'This endpoint and its delivery history will be permanently removed.',
+                    confirmLabel: 'Delete webhook',
+                    danger: true,
+                  });
+                  if (!confirmed) return;
+                  try {
+                    const r = await apiRequest(`/api/user/webhooks/${encodeURIComponent(hook.id)}`, {
+                      method: 'DELETE',
+                    });
+                    showToast(r.message, 'info');
+                    await loadWebhooks();
+                  } catch (err) {
+                    showToast(err.message, 'error');
+                  }
+                },
+              },
+              [svgIcon('trash'), el('span', { text: 'Delete' })]
+            );
+
+            const deliverySummary = hook.lastDeliveryAt
+              ? `Last delivery: ${hook.lastDeliveryStatus ? `HTTP ${hook.lastDeliveryStatus}` : 'Error'} · ${formatDateTime(hook.lastDeliveryAt)}${hook.failureCount > 0 ? ` · ${hook.failureCount} consecutive failure(s)` : ''}`
+              : 'No deliveries attempted yet';
+
+            return el('div', { className: 'webhook-row' }, [
+              el('div', { className: 'webhook-row-top' }, [
+                el('div', { className: 'token-info' }, [
+                  el('div', { className: 'token-title-row' }, [
+                    el('span', { className: 'session-device', text: hook.name }),
+                    el('span', {
+                      className: `status-inline ${hook.active ? 'status-ok' : 'status-warn'}`,
+                      text: hook.active ? '· Active' : '· Paused',
+                    }),
+                  ]),
+                  el('div', { className: 'mono field-hint', style: 'word-break: break-all;', text: hook.url }),
+                  el('div', { className: 'token-meta-row' }, [
+                    el('span', { className: 'mono field-hint', text: `Secret: ${hook.secretPrefix}…` }),
+                    el('span', { className: 'field-hint', text: `· ${deliverySummary}` }),
+                  ]),
+                  el('div', {
+                    className: 'token-scopes-line mono',
+                    text: `Events: ${hook.events.join(', ')}`,
+                  }),
+                ]),
+                el('div', { className: 'passkey-actions', style: 'flex-wrap: wrap;' }, [
+                  testBtn,
+                  deliveriesBtn,
+                  toggleActiveBtn,
+                  rotateSecretBtn,
+                  deleteBtn,
+                ]),
+              ]),
+              deliveriesSlot,
+            ]);
+          })
+        )
+      );
+    } catch (err) {
+      clearEl(listSlot);
+      listSlot.appendChild(createAlertBanner('error', err.message));
+    }
+  }
+
+  renderCreateForm();
+  loadWebhooks();
+
+  return el('div', { className: 'stack-lg view-enter' }, [
+    el('div', { className: 'page-header' }, [
+      el('div', {}, [
+        el('h1', { className: 'page-title', text: 'Security Webhooks' }),
+        el('p', {
+          className: 'page-subtitle',
+          text: 'Stream HMAC-SHA256 signed security event notifications to external receivers with SSRF protection and test delivery logs.',
+        }),
+      ]),
+      toggleCreateBtn,
+    ]),
+    revealSlot,
+    formSlot,
+    el('section', { className: 'surface-card' }, [
+      el('div', { className: 'section-header' }, [
+        el('div', {}, [
+          el('h2', { className: 'section-title', text: 'Configured endpoints' }),
+          el('p', {
+            className: 'section-subtitle',
+            text: 'Payloads are signed via X-Nexus-Signature: t=<unix>,v1=<hmac_sha256>.',
           }),
         ]),
         countLabel,
@@ -2181,8 +3372,39 @@ export function renderDashboardView(root, route, state, actions) {
 
   backdrop.addEventListener('click', () => setSidebar(false));
 
-  const navButtons = NAV_ITEMS.map((item) =>
-    el(
+  const unreadCountInit = state.overview?.stats?.unreadAlertsCount || 0;
+  let navAlertCountEl = null;
+  let topbarAlertBtn = null;
+
+  function syncUnreadAlertIndicators(nextCount) {
+    if (state.overview?.stats) {
+      state.overview.stats.unreadAlertsCount = nextCount;
+    }
+    if (navAlertCountEl) {
+      navAlertCountEl.textContent = nextCount > 0 ? String(nextCount) : '';
+      navAlertCountEl.style.display = nextCount > 0 ? 'inline-block' : 'none';
+    }
+    if (topbarAlertBtn) {
+      topbarAlertBtn.classList.toggle('has-unread', nextCount > 0);
+      topbarAlertBtn.setAttribute(
+        'aria-label',
+        nextCount > 0 ? `Security alerts (${nextCount} unread)` : 'Security alerts'
+      );
+    }
+  }
+
+  const navButtons = NAV_ITEMS.map((item) => {
+    const badgeNode =
+      item.path === '/dashboard/alerts'
+        ? el('span', {
+            className: 'nav-count tabular mono',
+            text: unreadCountInit > 0 ? String(unreadCountInit) : '',
+            style: unreadCountInit > 0 ? '' : 'display: none;',
+          })
+        : null;
+    if (badgeNode) navAlertCountEl = badgeNode;
+
+    return el(
       'button',
       {
         type: 'button',
@@ -2192,9 +3414,9 @@ export function renderDashboardView(root, route, state, actions) {
           actions.navigate(item.path);
         },
       },
-      [svgIcon(item.icon), el('span', { text: item.label })]
-    )
-  );
+      [svgIcon(item.icon), el('span', { className: 'nav-item-label', text: item.label }), badgeNode]
+    );
+  });
 
   const sidebarLogoutBtn = el(
     'button',
@@ -2241,6 +3463,18 @@ export function renderDashboardView(root, route, state, actions) {
 
   const contentArea = el('div', { className: 'workspace-content' });
 
+  topbarAlertBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: `topbar-icon-btn ${unreadCountInit > 0 ? 'has-unread' : ''}`,
+      'aria-label': unreadCountInit > 0 ? `Security alerts (${unreadCountInit} unread)` : 'Security alerts',
+      title: 'Security alerts',
+      onClick: () => actions.navigate('/dashboard/alerts'),
+    },
+    [svgIcon('bell'), el('span', { className: 'topbar-unread-dot', 'aria-hidden': 'true' })]
+  );
+
   const topbar = el('header', { className: 'workspace-topbar' }, [
     el('div', { className: 'topbar-left' }, [
       el(
@@ -2260,6 +3494,7 @@ export function renderDashboardView(root, route, state, actions) {
       ]),
     ]),
     el('div', { className: 'topbar-actions' }, [
+      topbarAlertBtn,
       el(
         'button',
         {
@@ -2288,6 +3523,7 @@ export function renderDashboardView(root, route, state, actions) {
   root.appendChild(shell);
 
   function renderSectionContent(overview) {
+    syncUnreadAlertIndicators(overview?.stats?.unreadAlertsCount || 0);
     clearEl(contentArea);
     if (route === '/profile') {
       contentArea.appendChild(buildProfileSection(overview, actions));
@@ -2295,6 +3531,10 @@ export function renderDashboardView(root, route, state, actions) {
       contentArea.appendChild(buildSecuritySection(overview, actions));
     } else if (route === '/dashboard/sessions') {
       contentArea.appendChild(buildSessionsSection(overview, actions));
+    } else if (route === '/dashboard/alerts') {
+      contentArea.appendChild(buildAlertsSection(actions, syncUnreadAlertIndicators));
+    } else if (route === '/dashboard/webhooks') {
+      contentArea.appendChild(buildWebhooksSection());
     } else if (route === '/dashboard/activity') {
       contentArea.appendChild(buildActivitySection());
     } else if (route === '/dashboard/tokens') {

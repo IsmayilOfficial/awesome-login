@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { closeAllUserStreams } from '../services/realtimeService.js';
+import { clearPendingWebhookRetries } from '../services/webhookService.js';
 import { initSchema } from './schema.js';
 
 let activeDb = null;
@@ -30,8 +32,11 @@ export function setDatabase(db) {
 }
 
 export function closeDatabase() {
+  clearPendingWebhookRetries();
+  closeAllUserStreams();
   if (activeDb) {
     activeDb.close();
     activeDb = null;
   }
 }
+
